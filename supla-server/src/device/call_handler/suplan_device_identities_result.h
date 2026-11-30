@@ -33,9 +33,11 @@ class supla_ch_suplan_device_identities_result
                    supla_abstract_srpc_adapter *srpc_adapter,
                    TsrpcReceivedData *rd, unsigned int call_id,
                    unsigned char proto_version) override {
-    device->on_suplan_device_identities_result(
-        proto_version >= 29 ? rd->data.ds_suplan_device_identities_result
-                            : nullptr);
+    if (proto_version >= SUPLA_SUPLAN_MIN_PROTO_VERSION &&
+        srpc_adapter->get_proto_version() >= SUPLA_SUPLAN_MIN_PROTO_VERSION) {
+      device->on_suplan_device_identities_result(
+          rd->data.ds_suplan_device_identities_result);
+    }
   }
 };
 

@@ -43,7 +43,7 @@ struct Store {
   channel_info_t channel_info{1, SUPLA_CHANNELTYPE_THERMOMETER,
                               SUPLA_CHANNELFNC_THERMOMETER,
                               SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED, 0};
-  device_info_t device_info{SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED, 29};
+  device_info_t device_info{SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED, 30};
 };
 class MemoryRepo : public repository {
   Store *store;
@@ -1822,9 +1822,9 @@ TEST_F(SupLanPeerTest,
   store.device_info.flags = 0;
   EXPECT_EQ(SUPLA_SUPLAN_RESULT_UNSUPPORTED, ensure().Result);
   store.device_info.flags = SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED;
-  store.device_info.protocol = 28;
-  EXPECT_EQ(SUPLA_SUPLAN_RESULT_UNSUPPORTED, ensure().Result);
   store.device_info.protocol = 29;
+  EXPECT_EQ(SUPLA_SUPLAN_RESULT_UNSUPPORTED, ensure().Result);
+  store.device_info.protocol = 30;
   store.channel_info.function = 0;
   EXPECT_EQ(SUPLA_SUPLAN_RESULT_UNSUPPORTED, ensure().Result);
   store.channel_info.function = SUPLA_CHANNELFNC_THERMOMETER;

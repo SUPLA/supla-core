@@ -51,7 +51,7 @@ class supla_suplan_identity_bootstrap {
     reset();
     if (!(flags & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED) ||
         !(flags & SUPLA_DEVICE_FLAG_SYNC_DONE_SUPPORTED) ||
-        srpc->get_proto_version() < 29) {
+        srpc->get_proto_version() < SUPLA_SUPLAN_MIN_PROTO_VERSION) {
       return start_result::disabled;
     }
     if (identities->DeviceId <= 0 ||

@@ -123,15 +123,16 @@ class SupLanHookRegistration : public supla_register_device {
 
 class SupLanRegistrationTest : public RegisterDeviceEssentialTest {
  protected:
-  void register_with_identities(int mode, bool production_hook = false);
+  void register_with_identities(int mode, bool production_hook = false,
+                                int version = 30);
 };
 
 void SupLanRegistrationTest::register_with_identities(int mode,
-                                                     bool production_hook) {
+                                                     bool production_hook,
+                                                     int version) {
   int count = mode == 3 ? SUPLA_CHANNELMAXCOUNT : 3;
   int flags = mode == 0 ? 0 : SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED;
   if (mode != 4) flags |= SUPLA_DEVICE_FLAG_SYNC_DONE_SUPPORTED;
-  int version = mode == 1 ? 28 : 29;
   TDS_SuplaRegisterDevice_G registration = {};
   registration.GUID[0] = 1;
   registration.AuthKey[0] = 2;
@@ -166,7 +167,7 @@ void SupLanRegistrationTest::register_with_identities(int mode,
     }
   }
   supla_suplan_identity_bootstrap bootstrap;
-  bool capable = version >= 29 &&
+  bool capable = version >= 30 &&
                  (flags & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED) &&
                  (flags & SUPLA_DEVICE_FLAG_SYNC_DONE_SUPPORTED);
   InSequence sequence;
@@ -219,11 +220,15 @@ void SupLanRegistrationTest::register_with_identities(int mode,
 }
 
 TEST_F(SupLanRegistrationTest, protocol29WithoutFlagKeepsOrdinaryRegistration) {
-  register_with_identities(0);
+  register_with_identities(0, false, 29);
 }
 
 TEST_F(SupLanRegistrationTest, flagWithProtocol28DoesNotBootstrap) {
-  register_with_identities(1);
+  register_with_identities(1, false, 28);
+}
+
+TEST_F(SupLanRegistrationTest, flagWithProtocol29DoesNotBootstrap) {
+  register_with_identities(1, false, 29);
 }
 
 TEST_F(SupLanRegistrationTest, sendsActualIdsInReorderedRegistrationSequence) {
@@ -256,7 +261,7 @@ class SupLanIdentityBootstrapTest : public Test {
     ids.ChannelCount = 2;
     ids.ChannelId[0] = 991;
     ids.ChannelId[1] = 17;
-    ON_CALL(srpc, get_proto_version).WillByDefault(Return(29));
+    ON_CALL(srpc, get_proto_version).WillByDefault(Return(30));
     ON_CALL(srpc, sd_async_suplan_device_identities(_))
         .WillByDefault(Return(1));
   }
@@ -389,7 +394,7 @@ TEST_F(SupLanIdentityBootstrapTest, registrationSyncWaitsForDispatchedOk) {
   TsrpcReceivedData rd = {};
   rd.data.ds_suplan_device_identities_result = &result;
   EXPECT_TRUE(device->get_srpc_call_handler_collection()->handle_call(
-      device, &srpc, &rd, SUPLA_DS_CALL_SUPLAN_DEVICE_IDENTITIES_RESULT, 29));
+      device, &srpc, &rd, SUPLA_DS_CALL_SUPLAN_DEVICE_IDENTITIES_RESULT, 30));
   // Duplicate/late replies cannot undo accepted identity or repeat sync.
   device->on_suplan_device_identities_result(&result);
   EXPECT_EQ(123u, device->get_suplan_root_epoch());
@@ -485,7 +490,7 @@ TEST_F(SupLanIdentityBootstrapTest, deviceDispatcherAndCloseUseSameBarrier) {
   TsrpcReceivedData rd = {};
   rd.data.ds_suplan_device_identities_result = &result;
   EXPECT_TRUE(device->get_srpc_call_handler_collection()->handle_call(
-      device, &srpc, &rd, SUPLA_DS_CALL_SUPLAN_DEVICE_IDENTITIES_RESULT, 29));
+      device, &srpc, &rd, SUPLA_DS_CALL_SUPLAN_DEVICE_IDENTITIES_RESULT, 30));
   EXPECT_EQ(123u, device->get_suplan_root_epoch());
   device->connection_will_close();
   EXPECT_EQ(0u, device->get_suplan_root_epoch());
@@ -510,7 +515,7 @@ TEST_F(SupLanIdentityBootstrapTest, malformedOrOldProtocolResultFailsBarrier) {
   TsrpcReceivedData rd = {};
   device->start_registration_sync(&srpc, &ids);
   device->get_srpc_call_handler_collection()->handle_call(
-      device, &srpc, &rd, SUPLA_DS_CALL_SUPLAN_DEVICE_IDENTITIES_RESULT, 29);
+      device, &srpc, &rd, SUPLA_DS_CALL_SUPLAN_DEVICE_IDENTITIES_RESULT, 30);
   EXPECT_EQ(0u, device->get_suplan_root_epoch());
   device->start_registration_sync(&srpc, &ids);
   TDS_SuplaDeviceIdentitiesResult result = {SUPLA_SUPLAN_RESULT_OK, 123u};
@@ -633,7 +638,7 @@ class SupLanRegistrationReplayTest : public Test {
     int no_delay = 1;
     ASSERT_EQ(0, setsockopt(connection->get_client_sd(), IPPROTO_TCP,
                             TCP_NODELAY, &no_delay, sizeof(no_delay)));
-    connection->get_srpc_adapter()->set_proto_version(29);
+    connection->get_srpc_adapter()->set_proto_version(30);
     device = new SupLanReplayDevice(connection);
     device->set_id(7654);
     device->set_flags(SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED |
@@ -1176,8 +1181,8 @@ TEST_F(SupLanRegistrationReplayTest, M4OcrExtendedPublicationAndFairSelection) {
 }  // namespace testing
 
 namespace testing {
-TEST_F(SupLanRegistrationReplayTest, ReferenceEncodingRequiresV29AndFlag) {
-  for (auto version : {28, 29}) {
+TEST_F(SupLanRegistrationReplayTest, ReferenceEncodingRequiresV30AndFlag) {
+  for (auto version : {28, 29, 30}) {
     connection->get_srpc_adapter()->set_proto_version(version);
     for (auto flags : {0, SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED}) {
       device->set_flags(flags);
@@ -1188,7 +1193,7 @@ TEST_F(SupLanRegistrationReplayTest, ReferenceEncodingRequiresV29AndFlag) {
         TSD_ChannelConfig config = {};
         ASSERT_TRUE(channel->get_config(&config, SUPLA_CONFIG_TYPE_DEFAULT, 0));
         ASSERT_EQ(sizeof(TChannelConfig_HVAC), config.ConfigSize);
-        EXPECT_EQ(version >= 29 && flags ? 991u : 9u,
+        EXPECT_EQ(version >= 30 && flags ? 991u : 9u,
                   reinterpret_cast<TChannelConfig_HVAC *>(config.Config)
                       ->MainThermometerChannelId);
       });

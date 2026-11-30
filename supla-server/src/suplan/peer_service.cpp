@@ -420,7 +420,8 @@ TSD_SuplaEnsureResourceAccessResult peer_service::ensure_access(
   }
   if (!repo->device(destination, &to) ||
       !repo->identity(destination, &accepted)) return fail();
-  if (to.protocol < 29 || !(to.flags & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED)) {
+  if (to.protocol < SUPLA_SUPLAN_MIN_PROTO_VERSION ||
+      !(to.flags & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED)) {
     result.Result = SUPLA_SUPLAN_RESULT_UNSUPPORTED;
     return result;
   }
@@ -456,7 +457,7 @@ TSD_SuplaEnsureResourceAccessResult peer_service::ensure_access(
   if (!stream) {
     if (!repo->device(source, &from) || !repo->identity(source, &accepted))
       return fail();
-    if (from.is_virtual || from.protocol < 29 ||
+    if (from.is_virtual || from.protocol < SUPLA_SUPLAN_MIN_PROTO_VERSION ||
         !(from.flags & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED)) {
       result.Result = SUPLA_SUPLAN_RESULT_UNSUPPORTED;
       return result;
@@ -581,7 +582,7 @@ TSD_SuplaEnsureResourceAccessResult peer_service::ensure_stream(
           !repo->device(destination, &info)) {
         result.Result = SUPLA_SUPLAN_RESULT_PERSISTENCE_ERROR;
       } else if (owner == destination &&
-                 (info.protocol < 29 ||
+                 (info.protocol < SUPLA_SUPLAN_MIN_PROTO_VERSION ||
                   !(info.flags & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED))) {
         result.Result = SUPLA_SUPLAN_RESULT_UNSUPPORTED;
       }

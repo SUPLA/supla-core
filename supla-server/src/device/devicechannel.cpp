@@ -487,7 +487,9 @@ void supla_device_channel::get_char(char *value) {
 }
 
 channel_reference_encoding supla_device_channel::device_reference_encoding() {
-  return device && device->get_protocol_version() >= 29 &&
+  return device &&
+                 device->get_protocol_version() >=
+                     SUPLA_SUPLAN_MIN_PROTO_VERSION &&
                  (device->get_flags() & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED)
              ? channel_reference_encoding::server_channel_id
              : channel_reference_encoding::device_channel_number;
@@ -1034,6 +1036,7 @@ supla_json_config *supla_device_channel::get_json_config(void) {
 
 bool supla_device_channel::is_config_identity_ready(unsigned char config_type) {
   if (config_type == SUPLA_CONFIG_TYPE_DEFAULT && device &&
+      device->get_protocol_version() >= SUPLA_SUPLAN_MIN_PROTO_VERSION &&
       (device->get_flags() & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED) &&
       !device->get_suplan_root_epoch()) {
     std::unique_ptr<supla_json_config> current(get_json_config());

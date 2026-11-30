@@ -454,7 +454,8 @@ bool peer_dao::stream_access(int destination, uint32_t resource,
     channel->type = row[1];
     channel->function = row[2];
     *permissions = row[3];
-    *ready = row[4] >= 29 && (row[5] & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED) &&
+    *ready = row[4] >= SUPLA_SUPLAN_MIN_PROTO_VERSION &&
+             (row[5] & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED) &&
              !row[6] && row[7] && row[7] < UINT32_MAX;
   }
   return true;

@@ -322,7 +322,7 @@ class supla_connection_test_access {
 
  public:
   // DAO/serialization fixtures still need a negotiated protocol version.
-  // Use a real transport object rather than treating a null connection as v29.
+  // Use a real transport object rather than treating a null connection as v30.
   supla_connection_test_access() { supla_connection::init(); }
   ~supla_connection_test_access() {
     connection.reset();
@@ -347,7 +347,7 @@ class supla_connection_test_access {
     unsigned int ip = 0;
     if (!ssocket_accept(listener, &ip, &accepted)) return false;
     connection.reset(new supla_connection(listener, accepted, ip));
-    connection->get_srpc_adapter()->set_proto_version(29);
+    connection->get_srpc_adapter()->set_proto_version(30);
     return true;
   }
   supla_connection *get() { return connection.get(); }
@@ -448,7 +448,7 @@ class SupLanPeerDaoIntegrationTest : public testing::Test,
     runSqlScript("SupLanM7TestSchema.sql");
     runSqlScript("SupLanCloudGrantContract.sql");
     std::string prepared;
-    sqlQuery("UPDATE supla_iodevice SET protocol_version=29,flags=flags|524288 "
+    sqlQuery("UPDATE supla_iodevice SET protocol_version=30,flags=flags|524288 "
              "WHERE user_id=2", &prepared);
     // Use the standard Core fixture's actual ownership; no hardcoded keys.
     supla_mariadb_access_provider db;
@@ -489,7 +489,7 @@ class SupLanPeerDaoIntegrationTest : public testing::Test,
     std::string out;
     sqlQuery(("UPDATE supla_iodevice SET flags=flags | " +
               std::to_string(SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED) +
-              ",protocol_version=29 WHERE user_id=2").c_str(), &out);
+              ",protocol_version=30 WHERE user_id=2").c_str(), &out);
     sqlQuery(("UPDATE supla_dev_channel SET type=" +
               std::to_string(SUPLA_CHANNELTYPE_RELAY) + ",func=" +
               std::to_string(SUPLA_CHANNELFNC_POWERSWITCH) +
@@ -538,7 +538,7 @@ class SupLanPeerDaoIntegrationTest : public testing::Test,
     if (!repo->channel(resource, &channel) || !repo->device(source, &from) ||
         !repo->device(destination, &to)) return 0;
     bool peer = !channel.is_virtual && !from.is_virtual &&
-        from.protocol >= 29 && to.protocol >= 29 &&
+        from.protocol >= 30 && to.protocol >= 30 &&
         (from.flags & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED) &&
         (to.flags & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED);
     std::string grants = "[]";
@@ -1364,7 +1364,7 @@ class SupLanHvacWireIntegrationTest : public SupLanHvacIntegrationTest {
     publication_adapter = supla_connection_test_access::install(connection);
     wire = sproto_init();
     ASSERT_NE(nullptr, wire);
-    sproto_set_version(wire, 29);
+    sproto_set_version(wire, 30);
     sthread_simple_run(
         [](void *conn, void *thread) {
           static_cast<supla_connection *>(conn)->execute(thread);
@@ -2460,7 +2460,7 @@ TEST_F(SupLanHvacWireIntegrationTest,
         "INSERT INTO supla_iodevice "
         "(location_id,user_id,guid,enabled,reg_date,protocol_version,flags) "
         "SELECT location_id,99126,UNHEX(MD5('m6-batch-" +
-        std::to_string(i) + "')),1,reg_date,29," +
+        std::to_string(i) + "')),1,reg_date,30," +
         std::to_string(SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED) +
         " FROM supla_iodevice WHERE id=" + std::to_string(source));
     int owner =
@@ -2534,7 +2534,7 @@ TEST_F(SupLanHvacWireIntegrationTest,
         "INSERT INTO supla_iodevice "
         "(location_id,user_id,guid,enabled,reg_date,protocol_version,flags) "
         "SELECT location_id,99126,UNHEX(MD5('ipc-batch-" +
-        std::to_string(i) + "')),1,reg_date,29," +
+        std::to_string(i) + "')),1,reg_date,30," +
         std::to_string(SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED) +
         " FROM supla_iodevice WHERE id=" + std::to_string(source));
     int owner =
@@ -3038,7 +3038,7 @@ TEST_F(SupLanHvacWireIntegrationTest,
   runSqlScript("SupLanM5TestSchema.sql");
   register_family(SUPLA_CHANNELTYPE_HVAC, SUPLA_CHANNELFNC_HVAC_THERMOSTAT);
   ASSERT_FALSE(HasFatalFailure());
-  query("UPDATE supla_iodevice SET protocol_version=29 WHERE user_id=99126");
+  query("UPDATE supla_iodevice SET protocol_version=30 WHERE user_id=99126");
   peer_dao repo(99126);
   ASSERT_TRUE(repo.accept_identity(source, {123, {resource}}));
   expect_access(resource, SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED,
@@ -3356,6 +3356,51 @@ TEST_F(SupLanHvacWireIntegrationTest,
 }
 
 TEST_F(SupLanHvacWireIntegrationTest, M7UnflaggedV29CannotRequestStream) {
+  sproto_set_version(wire, 29);
+  register_existing_family(SUPLA_CHANNELTYPE_HVAC,
+                           SUPLA_CHANNELFNC_HVAC_THERMOSTAT,
+                           SUPLA_CHANNELFNC_HVAC_THERMOSTAT, false, false);
+  ASSERT_FALSE(HasFatalFailure());
+  TDS_SuplaEnsureResourceAccess request = {
+      {SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL, resource},
+      SUPLA_SUPLAN_PERMISSION_READ, SUPLA_RESOURCE_DELIVERY_SERVER_STREAM, 1};
+  for (int packet_version : {29, 30}) {
+    sproto_set_version(wire, packet_version);
+    send_packet(SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_ACCESS, &request,
+                sizeof(request));
+    TSuplaDataPacket packet{};
+    EXPECT_FALSE(receive_packet(&packet, 100));
+  }
+  auto device = supla_user::find(99126, false)->get_devices()->get(destination);
+  ASSERT_NE(nullptr, device);
+  EXPECT_EQ(29, device->get_protocol_version());
+  EXPECT_EQ(nullptr, device->get_stream(false));
+}
+
+TEST_F(SupLanHvacWireIntegrationTest, FlaggedV29RegistersWithoutSupLan) {
+  const auto device_id = std::to_string(destination);
+  // Registration merges stored flags with the newly advertised flags.
+  query("UPDATE supla_iodevice SET flags=0 WHERE id=" + device_id);
+  sproto_set_version(wire, 29);
+  register_existing_family(
+      SUPLA_CHANNELTYPE_HVAC, SUPLA_CHANNELFNC_HVAC_THERMOSTAT,
+      SUPLA_CHANNELFNC_HVAC_THERMOSTAT, false, true,
+      [](const auto &packet) {
+        EXPECT_NE(SUPLA_SD_CALL_SUPLAN_DEVICE_IDENTITIES, packet.call_id);
+      });
+  ASSERT_FALSE(HasFatalFailure());
+  auto device = supla_user::find(99126, false)->get_devices()->get(destination);
+  ASSERT_NE(nullptr, device);
+  EXPECT_EQ(29, device->get_protocol_version());
+  EXPECT_EQ(0u, device->get_suplan_root_epoch());
+  EXPECT_EQ(0, device->get_flags() & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED);
+  EXPECT_EQ(0, scalar("SELECT flags & 524288 FROM supla_iodevice WHERE id=" +
+                      device_id));
+  EXPECT_EQ(29, scalar("SELECT protocol_version FROM supla_iodevice WHERE id=" +
+                       device_id));
+}
+
+TEST_F(SupLanHvacWireIntegrationTest, M7UnflaggedV30CannotRequestStream) {
   runSqlScript("SupLanM5TestSchema.sql");
   runSqlScript("SupLanM7TestSchema.sql");
   register_existing_family(SUPLA_CHANNELTYPE_HVAC,
@@ -3816,7 +3861,7 @@ class SupLanCloudGrantIntegrationTest : public testing::Test,
     ASSERT_GT(destination, source);
     ASSERT_GT(resource, 0u);
     ASSERT_GT(consumer, 0u);
-    execute("UPDATE supla_iodevice SET protocol_version=29,flags=flags|" +
+    execute("UPDATE supla_iodevice SET protocol_version=30,flags=flags|" +
             std::to_string(SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED) +
             " WHERE user_id=2");
     execute("UPDATE supla_dev_channel SET type=" +
@@ -3849,7 +3894,7 @@ class SupLanCloudGrantIntegrationTest : public testing::Test,
       int function = scalar("SELECT func FROM supla_dev_channel WHERE id=" +
                             std::to_string(resource));
       bool peer = scalar("SELECT COUNT(*) FROM supla_iodevice WHERE id=" +
-          std::to_string(source) + " AND is_virtual=0 AND protocol_version>=29 "
+          std::to_string(source) + " AND is_virtual=0 AND protocol_version>=30 "
           "AND (flags & 524288)<>0") == 1;
       grants = "[{\"source\":" + std::to_string(source) +
           ",\"destination\":" + std::to_string(destination) +
@@ -4776,7 +4821,7 @@ TEST_F(SupLanHvacIntegrationTest, RegistrationPerformanceSqlAndClient) {
         "SELECT " +
         std::to_string(id) + ",location_id,user_id,UNHEX(MD5('perf" +
         std::to_string(d) +
-        "')),1,reg_date,29,flags FROM supla_iodevice "
+        "')),1,reg_date,30,flags FROM supla_iodevice "
         "WHERE id=" +
         std::to_string(destination));
     devices.push_back(id);
@@ -4941,7 +4986,7 @@ TEST_F(SupLanHvacIntegrationTest, RegistrationPerformanceSqlAndClient) {
       if (count == 12) {
         testing::NiceMock<testing::SrpcAdapterMock> adapter;
         ON_CALL(adapter, get_proto_version())
-            .WillByDefault(testing::Return(29));
+            .WillByDefault(testing::Return(30));
         ON_CALL(adapter, sd_async_set_channel_config_result(testing::_))
             .WillByDefault(testing::Return(1));
         auto previous = supla_connection_test_access::swap_adapter(
@@ -5205,7 +5250,7 @@ TEST_F(SupLanHvacWireIntegrationTest, RegistrationPerformanceConcurrentWire) {
                   std::to_string(id));
           query("UPDATE supla_client SET user_id=99126 WHERE id=1");
           auto user = supla_user::find(99126, true);
-          connection->get_srpc_adapter()->set_proto_version(29);
+          connection->get_srpc_adapter()->set_proto_version(30);
           for (int i = 0; i < (phase == 4 ? 1 : 3); ++i) {
             int id = 600000 + i;
             query(
@@ -5495,7 +5540,7 @@ TEST_F(SupLanHvacIntegrationTest, RelationIndexPerformanceLargest) {
         "SELECT " +
         std::to_string(id) + ",99234,99234,UNHEX(MD5('relation-perf" +
         std::to_string(d) +
-        "')),1,reg_date,29,flags FROM supla_iodevice WHERE id=" +
+        "')),1,reg_date,30,flags FROM supla_iodevice WHERE id=" +
         std::to_string(destination));
     for (int c = 0; c < 15; ++c)
       thermostats.push_back(add_channel(id, c, SUPLA_CHANNELTYPE_HVAC,
@@ -5812,7 +5857,7 @@ TEST_F(SupLanCloudGrantIntegrationTest,
         "SELECT " +
         std::to_string(id) + ",user_id,location_id,UNHEX(MD5('reconnect-peer-" +
         std::to_string(i) +
-        "')),1,reg_date,29,flags FROM supla_iodevice "
+        "')),1,reg_date,30,flags FROM supla_iodevice "
         "WHERE id=" +
         std::to_string(destination));
     ASSERT_TRUE(factory()->accept_identity(id, {456, {}}));

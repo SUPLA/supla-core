@@ -898,6 +898,15 @@ char SRPC_ICACHE_FLASH srpc_getdata(void *_srpc, TsrpcReceivedData *rd,
     rd->call_id = srpc->sdp.call_id;
     rd->rr_id = srpc->sdp.rr_id;
 
+    if ((srpc->sdp.version < SUPLA_SUPLAN_MIN_PROTO_VERSION ||
+         sproto_get_version(srpc->proto) < SUPLA_SUPLAN_MIN_PROTO_VERSION) &&
+        srpc_call_min_version_required(_srpc, rd->call_id) ==
+            SUPLA_SUPLAN_MIN_PROTO_VERSION) {
+      rd->data.dcs_ping = NULL;
+      srpc_server_wipe_peer_key(&srpc->sdp);
+      return lck_unlock_r(srpc->lck, SUPLA_RESULT_DATA_ERROR);
+    }
+
 #ifdef SRPC_WITH_PACKET_LOG_HOOKS
     if (srpc->params.on_packet_received != NULL
 #if defined(__SUPLA_SERVER)
@@ -2082,6 +2091,7 @@ srpc_call_min_version_required(void *_srpc, unsigned _supla_int_t call_id) {
     case SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_SHARE:
     case SUPLA_SD_CALL_ENSURE_SUPLAN_RESOURCE_SHARE_RESULT:
     case SUPLA_SD_CALL_REMOTE_CHANNEL_STATE:
+      return SUPLA_SUPLAN_MIN_PROTO_VERSION;
     case SUPLA_SD_CALL_DEVICE_SYNC_DONE:
       return 29;
   }

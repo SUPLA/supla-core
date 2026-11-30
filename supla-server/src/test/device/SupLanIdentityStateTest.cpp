@@ -6,7 +6,7 @@
 namespace testing {
 TEST(SupLanIdentityStateTest, LateResultsCannotEraseAcceptedRoot) {
   SrpcAdapterMock srpc;
-  ON_CALL(srpc, get_proto_version).WillByDefault(Return(29));
+  ON_CALL(srpc, get_proto_version).WillByDefault(Return(30));
   ON_CALL(srpc, sd_async_suplan_device_identities(_)).WillByDefault(Return(1));
   supla_suplan_identity_bootstrap bootstrap;
   TSD_SuplaDeviceIdentities ids = {};
@@ -38,7 +38,7 @@ TEST(SupLanIdentityStateTest, LateResultsCannotEraseAcceptedRoot) {
 }
 TEST(SupLanIdentityStateTest, DeadlineExpiresOnceWithoutTrafficOrRetry) {
   NiceMock<SrpcAdapterMock> srpc;
-  ON_CALL(srpc, get_proto_version).WillByDefault(Return(29));
+  ON_CALL(srpc, get_proto_version).WillByDefault(Return(30));
   EXPECT_CALL(srpc, sd_async_suplan_device_identities(_))
       .Times(1).WillOnce(Return(1));
   supla_suplan_identity_bootstrap bootstrap;
@@ -65,7 +65,7 @@ TEST(SupLanIdentityStateTest, DeadlineExpiresOnceWithoutTrafficOrRetry) {
 
 TEST(SupLanIdentityStateTest, AcceptedResetAndLegacyHaveNoDeadline) {
   NiceMock<SrpcAdapterMock> srpc;
-  ON_CALL(srpc, get_proto_version).WillByDefault(Return(29));
+  ON_CALL(srpc, get_proto_version).WillByDefault(Return(30));
   ON_CALL(srpc, sd_async_suplan_device_identities(_)).WillByDefault(Return(1));
   supla_suplan_identity_bootstrap bootstrap;
   TSD_SuplaDeviceIdentities ids = {};

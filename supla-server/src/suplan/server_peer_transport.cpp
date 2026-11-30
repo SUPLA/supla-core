@@ -231,7 +231,8 @@ supla_suplan_server_peers::new_stream(supla_device *destination) {
       },
       [destination] {
         return destination->get_connection() &&
-               destination->get_protocol_version() >= 29 &&
+               destination->get_protocol_version() >=
+                   SUPLA_SUPLAN_MIN_PROTO_VERSION &&
                (destination->get_flags() &
                 SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED) &&
                destination->is_server_stream_ready();

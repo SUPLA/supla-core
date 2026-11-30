@@ -355,6 +355,8 @@ void supla_connection::on_remote_call_received(void *_srpc, unsigned int rr_id,
     }
     srpc_rd_free(&rd);
   } else if (call_id == SUPLA_DS_CALL_SUPLAN_DEVICE_IDENTITIES_RESULT &&
+             proto_version >= SUPLA_SUPLAN_MIN_PROTO_VERSION &&
+             get_protocol_version() >= SUPLA_SUPLAN_MIN_PROTO_VERSION &&
              object && object->is_registered()) {
     auto device = std::dynamic_pointer_cast<supla_device>(object);
     // The decoder rejected this result before normal dispatch. Complete the

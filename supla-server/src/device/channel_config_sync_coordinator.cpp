@@ -129,6 +129,7 @@ supla_channel_config_sync_coordinator::get_next_step(void) {
     if (!channel->prepare_config_for_device(&step.configs,
                                             &step.preparation_failed)) {
       if (step.preparation_failed && device &&
+          device->get_protocol_version() >= SUPLA_SUPLAN_MIN_PROTO_VERSION &&
           (device->get_flags() & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED))
         return step;
       continue;

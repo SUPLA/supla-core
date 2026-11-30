@@ -850,7 +850,7 @@ TEST_F(ProtoTest, weeklyScheduleProgramModeTypes) {
 #endif /*SPROTO_WITHOUT_OUT_BUFFER*/
 
 TEST_F(ProtoTest, suplan_frozen_wire_sizes) {
-  EXPECT_EQ(29, SUPLA_PROTO_VERSION);
+  EXPECT_EQ(30, SUPLA_PROTO_VERSION);
   EXPECT_EQ(0x80000, SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED);
   EXPECT_EQ(27U, sizeof(TSuplaSuplanPeerContext));
   EXPECT_EQ(5U, sizeof(TSuplaSuplanResource));

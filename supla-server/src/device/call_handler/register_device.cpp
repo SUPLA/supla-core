@@ -153,6 +153,10 @@ void supla_register_device::register_device(
       _device->terminate();
       return;
     }
+    if (register_device_g &&
+        srpc_adapter->get_proto_version() < SUPLA_SUPLAN_MIN_PROTO_VERSION) {
+      register_device_g->Flags &= ~SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED;
+    }
   }
 
   supla_mariadb_access_provider dba;

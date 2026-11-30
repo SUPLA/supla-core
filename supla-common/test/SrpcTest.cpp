@@ -547,8 +547,9 @@ vector<int> SrpcTest::get_call_ids(int version) {
     case 26:
       return {SUPLA_SC_CALL_CHANNEL_STATE_PACK_UPDATE};
     case 29:
-      return {SUPLA_SD_CALL_DEVICE_SYNC_DONE,
-              SUPLA_SD_CALL_SUPLAN_DEVICE_IDENTITIES,
+      return {SUPLA_SD_CALL_DEVICE_SYNC_DONE};
+    case 30:
+      return {SUPLA_SD_CALL_SUPLAN_DEVICE_IDENTITIES,
               SUPLA_DS_CALL_SUPLAN_DEVICE_IDENTITIES_RESULT,
               SUPLA_SD_CALL_SET_SUPLAN_SOURCE_ASSOCIATION,
               SUPLA_DS_CALL_SET_SUPLAN_SOURCE_ASSOCIATION_RESULT,
@@ -617,6 +618,8 @@ TEST_F(SrpcTest, call_allowed_v25) { srpcCallAllowed(25, get_call_ids(25)); }
 TEST_F(SrpcTest, call_allowed_v26) { srpcCallAllowed(26, get_call_ids(26)); }
 
 TEST_F(SrpcTest, call_allowed_v29) { srpcCallAllowed(29, get_call_ids(29)); }
+
+TEST_F(SrpcTest, call_allowed_v30) { srpcCallAllowed(30, get_call_ids(30)); }
 
 TEST_F(SrpcTest, call_not_allowed) {
   vector<int> all_calls;
@@ -4712,7 +4715,7 @@ void SrpcTest::ReceiveSuplanMalformed(unsigned int call_id, void *data,
     param.COUNT = MAX + 1;                                                     \
     EXPECT_EQ(0, FUNCTION(srpc, &param));                                      \
     param.COUNT = 0;                                                           \
-    srpc_set_proto_version(srpc, 28);                                          \
+    srpc_set_proto_version(srpc, 29);                                          \
     EXPECT_EQ(SUPLA_RESULT_FALSE, FUNCTION(srpc, &param));                     \
   }                                                                            \
   TEST_F(SrpcTest, FUNCTION##_malformed_receive) {                             \
@@ -4764,7 +4767,7 @@ TEST_F(SrpcTest, srpc_ds_async_suplan_device_identities_result_invalid_send) {
   srpc = srpcInit();
   TDS_SuplaDeviceIdentitiesResult param = {};
   EXPECT_EQ(0, srpc_ds_async_suplan_device_identities_result(srpc, nullptr));
-  srpc_set_proto_version(srpc, 28);
+  srpc_set_proto_version(srpc, 29);
   EXPECT_EQ(SUPLA_RESULT_FALSE,
             srpc_ds_async_suplan_device_identities_result(srpc, &param));
 }
@@ -4799,7 +4802,7 @@ TEST_F(SrpcTest,
   TDS_SuplaSetSuplanSourceAssociationResult param = {};
   EXPECT_EQ(0,
             srpc_ds_async_set_suplan_source_association_result(srpc, nullptr));
-  srpc_set_proto_version(srpc, 28);
+  srpc_set_proto_version(srpc, 29);
   EXPECT_EQ(SUPLA_RESULT_FALSE,
             srpc_ds_async_set_suplan_source_association_result(srpc, &param));
 }
@@ -4836,7 +4839,7 @@ TEST_F(SrpcTest,
   TDS_SuplaSetSuplanDestinationAssociationResult param = {};
   EXPECT_EQ(0, srpc_ds_async_set_suplan_destination_association_result(
                    srpc, nullptr));
-  srpc_set_proto_version(srpc, 28);
+  srpc_set_proto_version(srpc, 29);
   EXPECT_EQ(
       SUPLA_RESULT_FALSE,
       srpc_ds_async_set_suplan_destination_association_result(srpc, &param));
@@ -4904,7 +4907,7 @@ TEST_F(SrpcTest, srpc_ds_async_ensure_suplan_resource_access_invalid_send) {
   srpc = srpcInit();
   TDS_SuplaEnsureResourceAccess param = {};
   EXPECT_EQ(0, srpc_ds_async_ensure_suplan_resource_access(srpc, nullptr));
-  srpc_set_proto_version(srpc, 28);
+  srpc_set_proto_version(srpc, 29);
   EXPECT_EQ(SUPLA_RESULT_FALSE,
             srpc_ds_async_ensure_suplan_resource_access(srpc, &param));
 }
@@ -4933,7 +4936,7 @@ TEST_F(SrpcTest,
   TSD_SuplaEnsureResourceAccessResult param = {};
   EXPECT_EQ(0,
             srpc_sd_async_ensure_suplan_resource_access_result(srpc, nullptr));
-  srpc_set_proto_version(srpc, 28);
+  srpc_set_proto_version(srpc, 29);
   EXPECT_EQ(SUPLA_RESULT_FALSE,
             srpc_sd_async_ensure_suplan_resource_access_result(srpc, &param));
 }
@@ -4960,7 +4963,7 @@ TEST_F(SrpcTest, srpc_ds_async_ensure_suplan_resource_share_invalid_send) {
   srpc = srpcInit();
   TDS_SuplaEnsureResourceShare param = {};
   EXPECT_EQ(0, srpc_ds_async_ensure_suplan_resource_share(srpc, nullptr));
-  srpc_set_proto_version(srpc, 28);
+  srpc_set_proto_version(srpc, 29);
   EXPECT_EQ(SUPLA_RESULT_FALSE,
             srpc_ds_async_ensure_suplan_resource_share(srpc, &param));
 }
@@ -4989,7 +4992,7 @@ TEST_F(SrpcTest,
   TSD_SuplaEnsureResourceShareResult param = {};
   EXPECT_EQ(0,
             srpc_sd_async_ensure_suplan_resource_share_result(srpc, nullptr));
-  srpc_set_proto_version(srpc, 28);
+  srpc_set_proto_version(srpc, 29);
   EXPECT_EQ(SUPLA_RESULT_FALSE,
             srpc_sd_async_ensure_suplan_resource_share_result(srpc, &param));
 }
@@ -5020,7 +5023,7 @@ TEST_F(SrpcTest, suplan_call_ids_and_versions) {
   ASSERT_EQ(11U, calls.size());
   for (size_t i = 0; i < calls.size(); ++i) {
     EXPECT_EQ(1280 + 10 * i, static_cast<size_t>(calls[i]));
-    EXPECT_EQ(29, srpc_call_min_version_required(srpc, calls[i]));
+    EXPECT_EQ(30, srpc_call_min_version_required(srpc, calls[i]));
   }
   // Includes existing calls, so collisions with the old namespace fail too.
   vector<int> all_calls;
@@ -5062,7 +5065,8 @@ TEST_F(SrpcTest, srpc_sd_async_ensure_suplan_resource_access_result_delivery) {
   param.DeliveryMode = SUPLA_RESOURCE_DELIVERY_SERVER_STREAM;
   const unsigned char expected[3] = {0, 1, 2};
   ASSERT_EQ(0, memcmp(&param, expected, sizeof(expected)));
-  ASSERT_GT(srpc_sd_async_ensure_suplan_resource_access_result(srpc, &param), 0);
+  ASSERT_GT(srpc_sd_async_ensure_suplan_resource_access_result(srpc, &param),
+            0);
   SendAndReceive(SUPLA_SD_CALL_ENSURE_SUPLAN_RESOURCE_ACCESS_RESULT, 26);
   ASSERT_NE(nullptr, cr_rd.data.sd_ensure_suplan_resource_access_result);
   EXPECT_EQ(0, memcmp(cr_rd.data.sd_ensure_suplan_resource_access_result,
@@ -5121,7 +5125,7 @@ TEST_F(SrpcTest, srpc_sd_async_remote_channel_state_invalid_send) {
   srpc = srpcInit();
   TSD_SuplaRemoteChannelState param = {};
   EXPECT_EQ(0, srpc_sd_async_remote_channel_state(srpc, nullptr));
-  srpc_set_proto_version(srpc, 28);
+  srpc_set_proto_version(srpc, 29);
   EXPECT_EQ(SUPLA_RESULT_FALSE,
             srpc_sd_async_remote_channel_state(srpc, &param));
 }
