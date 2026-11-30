@@ -358,7 +358,7 @@ void supla_abstract_common_channel_properties::get_config(
            SUPLA_CHANNEL_FLAG_BUTTON_TEMPORARY_UNLOCK_SUPPORTED)) {
         at_config.get_config(cfg);
 
-        if (resolve_channel_identifiers &&
+        if (encoding == channel_reference_encoding::server_channel_id &&
             cfg->TemporaryUnlockSensorIsSet) {
           cfg->TemporaryUnlockSensorChannelId =
               get_channel_id(cfg->TemporaryUnlockSensorChannelNo);

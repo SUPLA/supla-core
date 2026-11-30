@@ -72,7 +72,8 @@ TEST_F(CommonChannelPropertiesTest, actionTriggerConfigForProtocol28) {
 
   char raw[SUPLA_CHANNEL_CONFIG_MAXSIZE] = {};
   unsigned _supla_int16_t size = 0;
-  mock.get_config(raw, &size, SUPLA_CONFIG_TYPE_DEFAULT, 0, false);
+  mock.get_config(raw, &size, SUPLA_CONFIG_TYPE_DEFAULT, 0,
+                  channel_reference_encoding::device_channel_number);
 
   EXPECT_EQ(size, sizeof(unsigned _supla_int_t));
   TChannelConfig_ActionTrigger *config =
@@ -96,7 +97,8 @@ TEST_F(CommonChannelPropertiesTest, actionTriggerConfigForProtocol29) {
 
   char raw[SUPLA_CHANNEL_CONFIG_MAXSIZE] = {};
   unsigned _supla_int16_t size = 0;
-  mock.get_config(raw, &size, SUPLA_CONFIG_TYPE_DEFAULT, 0, false);
+  mock.get_config(raw, &size, SUPLA_CONFIG_TYPE_DEFAULT, 0,
+                  channel_reference_encoding::device_channel_number);
 
   EXPECT_EQ(size, sizeof(TChannelConfig_ActionTrigger));
   TChannelConfig_ActionTrigger *config =
@@ -125,7 +127,8 @@ TEST_F(CommonChannelPropertiesTest, actionTriggerResolvesSensorChannelId) {
 
   char raw[SUPLA_CHANNEL_CONFIG_MAXSIZE] = {};
   unsigned _supla_int16_t size = 0;
-  mock.get_config(raw, &size, SUPLA_CONFIG_TYPE_DEFAULT, 0, true);
+  mock.get_config(raw, &size, SUPLA_CONFIG_TYPE_DEFAULT, 0,
+                  channel_reference_encoding::server_channel_id);
 
   TChannelConfig_ActionTrigger *config =
       (TChannelConfig_ActionTrigger *)raw;
@@ -153,6 +156,32 @@ static supla_client_channel *relation_channel(
       nullptr, nullptr, "", 0, 0, 0, 0, 29, 0, value, 0, json, "{}", false);
   EXPECT_TRUE(channels->add(channel));
   return channel;
+}
+
+TEST_F(CommonChannelPropertiesTest, RelationPackIncludesActionTriggerParent) {
+  supla_client_channels channels(nullptr);
+  char value[SUPLA_CHANNELVALUE_SIZE] = {};
+  auto trigger = new RelationClientChannel(
+      &channels, 102, 1, 10, 10, SUPLA_CHANNELTYPE_ACTIONTRIGGER,
+      SUPLA_CHANNELFNC_ACTIONTRIGGER, 100, 0, 0, 0, nullptr, nullptr,
+      nullptr, "", 0, 0, 0, 0, 29, 0, value, 0, "{}", "{}", false);
+  ASSERT_TRUE(channels.add(trigger));
+
+  NiceMock<SrpcAdapterMock> adapter;
+  ON_CALL(adapter, get_proto_version).WillByDefault(Return(29));
+  supla_client_channel_relation_remote_updater updater(&adapter);
+  supla_client_channel_reactions relations(&updater);
+  EXPECT_CALL(adapter, sc_async_channel_relation_pack_update)
+      .WillOnce([](TSC_SuplaChannelRelationPack *pack) {
+        EXPECT_EQ(2, pack->count);
+        EXPECT_EQ(102, pack->items[0].Id);
+        EXPECT_EQ(100, pack->items[0].ParentId);
+        EXPECT_EQ(CHANNEL_RELATION_TYPE_DEFAULT, pack->items[0].Type);
+        EXPECT_EQ(0, pack->items[1].Id);
+        return 1;
+      });
+  EXPECT_TRUE(relations.load(&channels));
+  EXPECT_TRUE(relations.update_remote());
 }
 
 TEST_F(CommonChannelPropertiesTest, RemoteHvacThermometersFromBothEnds) {

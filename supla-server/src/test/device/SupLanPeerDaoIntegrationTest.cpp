@@ -1263,14 +1263,14 @@ TEST_F(SupLanHvacIntegrationTest,
 
 TEST_F(SupLanHvacIntegrationTest,
        SharedDatabaseVersionCheckRequiresCloudGrantMigration) {
-  EXPECT_STREQ("20261016120000", DB_VERSION);
+  EXPECT_STREQ("20261020202651", DB_VERSION);
   query("DELETE FROM migration_versions");
   query("INSERT INTO migration_versions(version) "
         "VALUES('Version20261016120000')");
   database db;
-  EXPECT_TRUE(db.check_db_version(DB_VERSION, 0));
-  query("UPDATE migration_versions SET version='Version20261011120000'");
   EXPECT_FALSE(db.check_db_version(DB_VERSION, 0));
+  query("UPDATE migration_versions SET version='Version20261020202651'");
+  EXPECT_TRUE(db.check_db_version(DB_VERSION, 0));
 }
 }  // namespace
 
