@@ -53,7 +53,7 @@ class supla_ch_suplan_peer_calls
          id == SUPLA_DS_CALL_SET_SUPLAN_DESTINATION_ASSOCIATION_RESULT) &&
         (!d->get_connection() || !d->get_connection()->is_secure());
     if (!d->get_user() || version < SUPLA_SUPLAN_MIN_PROTO_VERSION ||
-        !d->get_suplan_root_epoch() || insecure_result) {
+        !d->is_suplan_peer_ready() || insecure_result) {
       if (id == SUPLA_DS_CALL_SET_SUPLAN_SOURCE_ASSOCIATION_RESULT &&
           source_result)
         supla_suplan::wipe_key(source_result->PeerKey,

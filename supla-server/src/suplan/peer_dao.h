@@ -14,7 +14,8 @@ class peer_dao : public repository {
   int user;
   bool transaction = false;
   association_t locked;
-  bool execute(const std::string &sql);
+  bool start_transaction();
+  bool call(const std::string &sql);
   bool select(const std::string &sql, std::vector<std::vector<uint64_t>> *rows,
               size_t columns);
   bool read(const std::string &where, association_t *a, bool lock);

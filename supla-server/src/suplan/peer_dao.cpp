@@ -19,9 +19,13 @@ static std::string hex(const std::vector<unsigned char> &data) {
 peer_dao::peer_dao(int user) : user(user) {}
 peer_dao::~peer_dao() { rollback(); }
 std::string peer_dao::scope() const { return "user_id=" + to_string(user); }
-bool peer_dao::execute(const std::string &sql) {
+bool peer_dao::start_transaction() {
   if (!dba.is_connected() && !dba.connect()) return false;
-  if (sql.compare(0, 5, "CALL ") != 0) return !dba.query(sql.c_str(), true);
+  if (dba.query("START TRANSACTION", true)) return false;
+  transaction = true;
+  return true;
+}
+bool peer_dao::call(const std::string &sql) {
   MYSQL_STMT *statement = nullptr;
   if (!dba.stmt_execute(reinterpret_cast<void **>(&statement), sql.c_str(),
                         nullptr, 0, true)) return false;
@@ -110,8 +114,7 @@ bool peer_dao::read(const std::string &where, association_t *a, bool lock) {
   return ok;
 }
 bool peer_dao::begin(uint64_t id, association_t *a) {
-  if (!transaction && !execute("START TRANSACTION")) return false;
-  transaction = true;
+  if (!transaction && !start_transaction()) return false;
   std::vector<std::vector<uint64_t>> rows;
   return select("SELECT id FROM supla_user WHERE id=" + to_string(user) +
                 " FOR UPDATE", &rows, 1) && rows.size() == 1 &&
@@ -136,14 +139,14 @@ bool peer_dao::save(const association_t &a) {
   if (a.root != locked.root ||
       a.provisioned_generation != locked.provisioned_generation) {
     // Invoked only after a matching Source OK, inside the existing transaction.
-    if (!execute("CALL supla_suplan_peer_ack(" + args + to_string(a.root) +
+    if (!call("CALL supla_suplan_peer_ack(" + args + to_string(a.root) +
                  "," + to_string(a.generation) + "," +
                  to_string(a.revision) + ",1,0)")) return false;
   }
   for (bool source : {true, false}) {
     if ((source ? a.source_acked && !locked.source_acked
                 : a.destination_acked && !locked.destination_acked) &&
-        !execute("CALL supla_suplan_peer_ack(" + args + to_string(a.root) +
+        !call("CALL supla_suplan_peer_ack(" + args + to_string(a.root) +
                  "," + to_string(a.generation) + "," + to_string(a.revision) +
                  (source ? ",1,1)" : ",2,1)"))) return false;
   }
@@ -162,13 +165,13 @@ bool peer_dao::save(const association_t &a) {
   return true;
 }
 bool peer_dao::commit() {
-  if (!transaction || !execute("COMMIT")) return false;
+  if (!transaction || dba.query("COMMIT", true)) return false;
   transaction = false;
   return true;
 }
 void peer_dao::rollback() {
   if (transaction) {
-    execute("ROLLBACK");
+    dba.query("ROLLBACK", true);
     transaction = false;
   }
 }
@@ -232,9 +235,8 @@ bool peer_dao::accept_identity(int device, const identity_t &identity) {
   std::vector<unsigned char> blob;
   for (auto id : identity.channels)
     for (int shift = 24; shift >= 0; shift -= 8) blob.push_back(id >> shift);
-  if (!transaction && !execute("START TRANSACTION")) return false;
-  transaction = true;
-  return execute("CALL supla_suplan_accept_identity(" + to_string(user) +
+  if (!transaction && !start_transaction()) return false;
+  return call("CALL supla_suplan_accept_identity(" + to_string(user) +
                  "," + to_string(device) + "," + to_string(identity.root) +
                  "," + hex(blob) + ")") && commit();
 }
@@ -409,9 +411,8 @@ bool peer_dao::binding_granted(int source, int destination, uint32_t resource,
 }
 bool peer_dao::project_share(int destination, uint32_t resource,
                              uint32_t target) {
-  if (!execute("START TRANSACTION")) return false;
-  transaction = true;
-  return execute("CALL supla_suplan_share_demand(" + to_string(user) + "," +
+  if (!start_transaction()) return false;
+  return call("CALL supla_suplan_share_demand(" + to_string(user) + "," +
                  to_string(destination) + "," + to_string(resource) + "," +
                  to_string(target) + ")") && commit();
 }
@@ -481,35 +482,30 @@ bool peer_dao::stream_permissions(int destination, uint32_t resource,
 }
 bool peer_dao::request_pending(int destination, uint32_t resource,
                                uint8_t permissions, uint8_t mode, bool allow) {
-  if (!execute("START TRANSACTION")) return false;
-  transaction = true;
-  return execute("CALL supla_resource_access_pending(" + to_string(user) +
+  if (!start_transaction()) return false;
+  return call("CALL supla_resource_access_pending(" + to_string(user) +
                  "," + to_string(destination) + "," + to_string(resource) +
                  "," + to_string(permissions) + "," + to_string(mode) +
                  "," + to_string(allow) + ")") && commit();
 }
 bool peer_dao::cleanup_device(int device) {
-  if (!execute("START TRANSACTION")) return false;
-  transaction = true;
-  return execute("CALL supla_suplan_cleanup(" + to_string(user) + "," +
+  if (!start_transaction()) return false;
+  return call("CALL supla_suplan_cleanup(" + to_string(user) + "," +
                  to_string(device) + ")") && commit();
 }
 bool peer_dao::cleanup_resource(uint32_t resource) {
-  if (!execute("START TRANSACTION")) return false;
-  transaction = true;
-  return execute("CALL supla_suplan_resource_cleanup(" + to_string(user) +
+  if (!start_transaction()) return false;
+  return call("CALL supla_suplan_resource_cleanup(" + to_string(user) +
                  "," + to_string(resource) + ")") && commit();
 }
 bool peer_dao::observe_root(uint64_t id) {
-  if (!execute("START TRANSACTION")) return false;
-  transaction = true;
-  return execute("CALL supla_suplan_observe_root(" + to_string(user) + "," +
+  if (!start_transaction()) return false;
+  return call("CALL supla_suplan_observe_root(" + to_string(user) + "," +
                  to_string(id) + ")") && commit();
 }
 bool peer_dao::project_peer(int destination, uint32_t resource) {
-  if (!execute("START TRANSACTION")) return false;
-  transaction = true;
-  return execute("CALL supla_suplan_peer_demand(" + to_string(user) + "," +
+  if (!start_transaction()) return false;
+  return call("CALL supla_suplan_peer_demand(" + to_string(user) + "," +
                  to_string(destination) + "," + to_string(resource) + ")") &&
          commit();
 }
@@ -534,9 +530,8 @@ bool peer_dao::changed_pairs(uint64_t after, size_t limit,
   return true;
 }
 bool peer_dao::ack_changed(uint64_t id, uint64_t revision) {
-  if (!execute("START TRANSACTION")) return false;
-  transaction = true;
-  return execute("CALL supla_suplan_changed_ack(" + to_string(user) + "," +
+  if (!start_transaction()) return false;
+  return call("CALL supla_suplan_changed_ack(" + to_string(user) + "," +
                  to_string(id) + "," + to_string(revision) + ")") && commit();
 }
 bool peer_dao::stream_metadata(uint32_t channel,

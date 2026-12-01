@@ -538,7 +538,6 @@ class SupLanPeerDaoIntegrationTest : public testing::Test,
     if (!repo->channel(resource, &channel) || !repo->device(source, &from) ||
         !repo->device(destination, &to)) return 0;
     bool peer = !channel.is_virtual && !from.is_virtual &&
-        from.protocol >= 30 && to.protocol >= 30 &&
         (from.flags & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED) &&
         (to.flags & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED);
     std::string grants = "[]";
@@ -3033,6 +3032,30 @@ TEST_F(SupLanPeerDaoIntegrationTest,
   EXPECT_EQ(approval_status::accepted, decisions().front().status);
 }
 
+TEST_F(SupLanHvacWireIntegrationTest, PeerEnsureWaitsForRegistrationReplay) {
+  begin_registration(SUPLA_CHANNELTYPE_HVAC, SUPLA_CHANNELFNC_HVAC_THERMOSTAT);
+  TSuplaDataPacket packet{};
+  for (int i = 0; i < 10; ++i) {
+    ASSERT_TRUE(receive_packet(&packet));
+    if (packet.call_id == SUPLA_SD_CALL_SUPLAN_DEVICE_IDENTITIES) break;
+  }
+  ASSERT_EQ(SUPLA_SD_CALL_SUPLAN_DEVICE_IDENTITIES, packet.call_id);
+  TDS_SuplaDeviceIdentitiesResult identity{SUPLA_SUPLAN_RESULT_OK, 789u};
+  send_packet(SUPLA_DS_CALL_SUPLAN_DEVICE_IDENTITIES_RESULT, &identity,
+              sizeof(identity));
+  ASSERT_TRUE(receive_packet(&packet));
+  ASSERT_EQ(SUPLA_SD_CALL_SET_CHANNEL_CONFIG, packet.call_id);
+  // An accepted root and the old DB identity already exist, but the
+  // registration replay has yet to finish and persist the new root.
+  auto device = supla_user::find(99126, false)->get_devices()->get(destination);
+  ASSERT_NE(nullptr, device);
+  EXPECT_EQ(789u, device->get_suplan_root_epoch());
+  EXPECT_FALSE(device->is_suplan_peer_ready());
+  expect_access(resource, SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED,
+                SUPLA_SUPLAN_ACCESS_STATUS_INVALID, 1);
+  EXPECT_TRUE(decisions().empty());
+}
+
 TEST_F(SupLanHvacWireIntegrationTest,
        M5RegisteredDeviceEnsureAndCommittedIpcDecisionUseProductionDispatch) {
   runSqlScript("SupLanM5TestSchema.sql");
@@ -3894,7 +3917,7 @@ class SupLanCloudGrantIntegrationTest : public testing::Test,
       int function = scalar("SELECT func FROM supla_dev_channel WHERE id=" +
                             std::to_string(resource));
       bool peer = scalar("SELECT COUNT(*) FROM supla_iodevice WHERE id=" +
-          std::to_string(source) + " AND is_virtual=0 AND protocol_version>=30 "
+          std::to_string(source) + " AND is_virtual=0 "
           "AND (flags & 524288)<>0") == 1;
       grants = "[{\"source\":" + std::to_string(source) +
           ",\"destination\":" + std::to_string(destination) +

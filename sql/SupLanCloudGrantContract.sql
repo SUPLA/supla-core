@@ -1,6 +1,7 @@
 -- Test fixture only. Never deploy these procedure definitions from Core.
 -- Production ownership: supla-cloud Version20261016120000.php, cloud-grants/.
 -- Snapshot: supla-cloud 2d747a49dbf402c2e6253aff8dd55dae17f4f483 (2026-10-18).
+-- Capability predicates updated to supla-cloud 5ee3a920ec7e3c3ad26a4f2496ff078be8f5be84.
 -- Content: schema.sql, valid.sql and all supla_*.sql from that migration.
 -- This pinned test contract is maintained explicitly with SQL API changes;
 -- standard Core tests require no sibling checkout or fixture generator.
@@ -51,8 +52,8 @@ CREATE OR REPLACE VIEW supla_resource_access_grant_valid AS
  JOIN supla_iodevice d ON d.id=g.destination_device_id AND d.user_id=g.user_id
  LEFT JOIN supla_dev_channel b ON b.id=g.binding_target_channel_id AND b.user_id=g.user_id AND b.iodevice_id=g.destination_device_id
  WHERE (g.binding_target_channel_id IS NULL OR (b.type=2900 AND b.func=IF((g.origin_id & 255)=5,960,970)))
-  AND d.is_virtual=0 AND d.protocol_version>=29 AND (d.flags & 524288)<>0
-  AND (g.requires_peer=0 OR (s.is_virtual=0 AND c.is_virtual=0 AND s.protocol_version>=29 AND (s.flags & 524288)<>0))
+  AND d.is_virtual=0 AND (d.flags & 524288)<>0
+  AND (g.requires_peer=0 OR (s.is_virtual=0 AND c.is_virtual=0 AND (s.flags & 524288)<>0))
   AND ((g.permissions & 4)=0 OR COALESCE(JSON_LENGTH(JSON_EXTRACT(c.properties,'$.actionTriggerCapabilities')),0)>0)$$
 CREATE OR REPLACE PROCEDURE supla_resource_access_pending(IN p_user INT,IN p_destination INT,IN p_channel INT,
  IN p_permissions INT,IN p_mode INT,IN p_allow BOOLEAN)
@@ -66,10 +67,10 @@ proc: BEGIN
  SELECT c.iodevice_id INTO v_source FROM supla_dev_channel c JOIN supla_iodevice d ON d.id=p_destination AND d.user_id=p_user
   JOIN supla_suplan_device_state i ON i.device_id=d.id AND i.user_id=p_user
   WHERE c.id=p_channel AND c.user_id=p_user AND c.func<>0 AND c.iodevice_id<>d.id
-   AND d.is_virtual=0 AND d.protocol_version>=29 AND (d.flags & 524288)<>0;
+   AND d.is_virtual=0 AND (d.flags & 524288)<>0;
  IF v_source IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Invalid SupLAN demand owner'; END IF;
  IF p_mode=1 AND NOT EXISTS(SELECT 1 FROM supla_iodevice s JOIN supla_suplan_device_state i ON i.device_id=s.id AND i.user_id=s.user_id
-  WHERE s.id=v_source AND s.user_id=p_user AND s.is_virtual=0 AND s.protocol_version>=29 AND (s.flags & 524288)<>0) THEN
+  WHERE s.id=v_source AND s.user_id=p_user AND s.is_virtual=0 AND (s.flags & 524288)<>0) THEN
   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Source does not support SupLAN peer'; END IF;
  -- This procedure is called ONLY for an actual ENSURE, never value publication/quiet checks.
  -- Recording existing consent's requested delivery is independent of permission to create Pending.
@@ -143,7 +144,7 @@ BEGIN
     OR NOT ((p_origin & 255) BETWEEN 1 AND 6 OR (p_origin & 255) BETWEEN 32 AND 41 OR (p_origin & 255) BETWEEN 64 AND 83)))
    OR j.peer_eligible IS NULL OR j.requires_peer IS NULL
    OR (j.peer_eligible=1 AND ((s.flags & 524288)=0 OR (d.flags & 524288)=0 OR s.is_virtual<>0 OR d.is_virtual<>0
-    OR c.is_virtual<>0 OR s.protocol_version<29 OR d.protocol_version<29))) THEN
+    OR c.is_virtual<>0))) THEN
   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Invalid logical resource authority'; END IF;
  -- Capture the old and new affected pair set before removing this origin.
  OPEN affected;
@@ -179,7 +180,7 @@ BEGIN
  SELECT id INTO v_lock FROM supla_user WHERE id=p_user FOR UPDATE;
  SET v_lock=NULL;
  SELECT id INTO v_lock FROM supla_iodevice WHERE id=p_device AND user_id=p_user AND is_virtual=0
-  AND protocol_version>=29 AND (flags & 524288)<>0 FOR UPDATE;
+  AND (flags & 524288)<>0 FOR UPDATE;
  IF v_lock IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Invalid SERVER device'; END IF;
  WHILE v_index<=LENGTH(p_channels) DO
   SET v_channel=CONV(HEX(SUBSTRING(p_channels,v_index,4)),16,10);
@@ -333,7 +334,7 @@ proc: BEGIN
   JOIN supla_iodevice d ON d.id=g.destination_device_id AND d.user_id=g.user_id
   WHERE g.user_id=p_user AND g.source_device_id=p_source AND g.destination_device_id=p_destination
    AND g.peer_eligible=1 AND (s.flags & 524288)<>0 AND (d.flags & 524288)<>0
-   AND s.is_virtual=0 AND d.is_virtual=0 AND s.protocol_version>=29 AND d.protocol_version>=29) THEN
+   AND s.is_virtual=0 AND d.is_virtual=0) THEN
   INSERT INTO supla_suplan_peer_association(user_id,source_device_id,destination_device_id,canonical_acl)
    VALUES(p_user,p_source,p_destination,X'');
   SET v_id=LAST_INSERT_ID();
@@ -349,8 +350,8 @@ proc: BEGIN
   SELECT g.resource_type,g.resource_id,BIT_OR(g.permissions) permissions FROM supla_resource_access_grant_valid g
   JOIN supla_dev_channel c ON c.id=g.resource_id AND c.user_id=g.user_id AND c.iodevice_id=g.source_device_id
    AND c.type=g.source_type AND c.func=g.source_function AND c.func<>0
-  JOIN supla_iodevice s ON s.id=g.source_device_id AND s.user_id=g.user_id AND s.is_virtual=0 AND s.protocol_version>=29
-  JOIN supla_iodevice d ON d.id=g.destination_device_id AND d.user_id=g.user_id AND d.is_virtual=0 AND d.protocol_version>=29
+  JOIN supla_iodevice s ON s.id=g.source_device_id AND s.user_id=g.user_id AND s.is_virtual=0
+  JOIN supla_iodevice d ON d.id=g.destination_device_id AND d.user_id=g.user_id AND d.is_virtual=0
   WHERE g.user_id=p_user AND g.source_device_id=p_source AND g.destination_device_id=p_destination
    AND g.peer_eligible=1 AND (s.flags & 524288)<>0 AND (d.flags & 524288)<>0
    AND NOT EXISTS(SELECT 1 FROM supla_suplan_peer_association a WHERE a.id=v_id AND (a.source_removed=1 OR a.destination_removed=1))
