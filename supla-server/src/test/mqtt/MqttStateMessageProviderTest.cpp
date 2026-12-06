@@ -635,6 +635,89 @@ TEST_F(MqttStateMessageProviderTest, dimmerAndRgb) {
   ASSERT_FALSE(dataExists(&provider));
 }
 
+TEST_F(MqttStateMessageProviderTest, dimmerCct) {
+  TRGBW_Value rgbw = {};
+  rgbw.brightness = 55;
+  rgbw.whiteTemperature = 30;
+
+  SetResultValue(
+      SUPLA_CHANNELFNC_DIMMER_CCT, true,
+      new supla_channel_rgbw_value(SUPLA_CHANNELFNC_DIMMER_CCT, &rgbw));
+
+  ASSERT_TRUE(fetchAndCompare(&provider, NULL, "true", false,
+                              "supla/9920767494dd87196e1896c7cbab707c/devices/"
+                              "456/channels/%i/state/connected",
+                              789));
+
+  ASSERT_TRUE(fetchAndCompare(
+      &provider, NULL, "true", false,
+      "supla/9920767494dd87196e1896c7cbab707c/devices/456/channels/%i/state/on",
+      789));
+
+  ASSERT_TRUE(fetchAndCompare(&provider, NULL, "55", false,
+                              "supla/9920767494dd87196e1896c7cbab707c/devices/"
+                              "456/channels/%i/state/brightness",
+                              789));
+
+  ASSERT_TRUE(fetchAndCompare(&provider, NULL, "30", false,
+                              "supla/9920767494dd87196e1896c7cbab707c/devices/"
+                              "456/channels/%i/state/white_temperature",
+                              789));
+
+  ASSERT_FALSE(dataExists(&provider));
+}
+
+TEST_F(MqttStateMessageProviderTest, dimmerCctAndRgb) {
+  TRGBW_Value rgbw = {};
+  rgbw.brightness = 80;
+  rgbw.colorBrightness = 0;
+  rgbw.R = 0xBB;
+  rgbw.G = 0xCC;
+  rgbw.B = 0xDD;
+  rgbw.whiteTemperature = 30;
+
+  SetResultValue(
+      SUPLA_CHANNELFNC_DIMMER_CCT_AND_RGB, true,
+      new supla_channel_rgbw_value(SUPLA_CHANNELFNC_DIMMER_CCT_AND_RGB, &rgbw));
+
+  ASSERT_TRUE(fetchAndCompare(&provider, NULL, "true", false,
+                              "supla/9920767494dd87196e1896c7cbab707c/devices/"
+                              "456/channels/%i/state/connected",
+                              789));
+
+  ASSERT_TRUE(fetchAndCompare(
+      &provider, NULL, "true", false,
+      "supla/9920767494dd87196e1896c7cbab707c/devices/456/channels/%i/state/on",
+      789));
+
+  ASSERT_TRUE(fetchAndCompare(&provider, NULL, "0xBBCCDD", false,
+                              "supla/9920767494dd87196e1896c7cbab707c/devices/"
+                              "456/channels/%i/state/color",
+                              789));
+
+  ASSERT_TRUE(fetchAndCompare(&provider, NULL, "187,204,221", false,
+                              "supla/9920767494dd87196e1896c7cbab707c/devices/"
+                              "456/channels/%i/state/normalized_rgb",
+                              789));
+
+  ASSERT_TRUE(fetchAndCompare(&provider, NULL, "0", false,
+                              "supla/9920767494dd87196e1896c7cbab707c/devices/"
+                              "456/channels/%i/state/color_brightness",
+                              789));
+
+  ASSERT_TRUE(fetchAndCompare(&provider, NULL, "80", false,
+                              "supla/9920767494dd87196e1896c7cbab707c/devices/"
+                              "456/channels/%i/state/brightness",
+                              789));
+
+  ASSERT_TRUE(fetchAndCompare(&provider, NULL, "30", false,
+                              "supla/9920767494dd87196e1896c7cbab707c/devices/"
+                              "456/channels/%i/state/white_temperature",
+                              789));
+
+  ASSERT_FALSE(dataExists(&provider));
+}
+
 TEST_F(MqttStateMessageProviderTest, valveOpenClose) {
   TValve_Value vv = {};
   vv.closed = true;

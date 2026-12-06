@@ -1307,7 +1307,6 @@ bool supla_mqtt_abstract_state_message_provider::get_message_at_index(
       }
       break;
     case SUPLA_CHANNELFNC_RGBLIGHTING:
-    case SUPLA_CHANNELFNC_DIMMER_CCT_AND_RGB:
       switch (index) {
         case 1: {
           supla_channel_rgbw_value *rgbw_val =
@@ -1329,13 +1328,37 @@ bool supla_mqtt_abstract_state_message_provider::get_message_at_index(
         case 4:
           return get_color_brightness_message(topic_prefix, topic_name, message,
                                               message_size);
+      }
+      break;
+    case SUPLA_CHANNELFNC_DIMMER_CCT_AND_RGB:
+      switch (index) {
+        case 1: {
+          supla_channel_rgbw_value *rgbw_val =
+              dynamic_cast<supla_channel_rgbw_value *>(channel_value);
+
+          return get_onoff_message_at_index(
+              rgbw_val && (rgbw_val->get_brightness() > 0 ||
+                           rgbw_val->get_color_brightness() > 0),
+              index, topic_prefix, topic_name, message, message_size);
+        }
+
+        case 2:
+          return get_color_message(topic_prefix, topic_name, message,
+                                   message_size);
+
+        case 3:
+          return get_normalized_rgb_message(topic_prefix, topic_name, message,
+                                            message_size);
+
+        case 4:
+          return get_color_brightness_message(topic_prefix, topic_name, message,
+                                              message_size);
         case 5:
-          if (channel_function == SUPLA_CHANNELFNC_DIMMER_CCT) {
-            return get_white_temperature_message(topic_prefix, topic_name,
-                                                 message, message_size);
-          } else {
-            break;
-          }
+          return get_brightness_message(topic_prefix, topic_name, message,
+                                        message_size);
+        case 6:
+          return get_white_temperature_message(topic_prefix, topic_name,
+                                               message, message_size);
       }
       break;
     case SUPLA_CHANNELFNC_DIMMERANDRGBLIGHTING:
