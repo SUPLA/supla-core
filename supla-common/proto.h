@@ -326,6 +326,7 @@ extern char sproto_tag[SUPLA_TAG_SIZE];
 // Deliver a full remote Channel snapshot over the Device-to-Server connection.
 #define SUPLA_SD_CALL_REMOTE_CHANNEL_STATE 1380  // ver. >= 30
 
+#define SUPLA_RESULT_LOCAL_NETWORK_PERMISSION_REQUIRED -9
 #define SUPLA_RESULT_RESPONSE_TIMEOUT -8
 #define SUPLA_RESULT_CANT_CONNECT_TO_HOST -7
 #define SUPLA_RESULT_HOST_NOT_FOUND -6

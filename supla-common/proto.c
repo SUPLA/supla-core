@@ -120,11 +120,6 @@ unsigned char PROTO_ICACHE_FLASH sproto_buffer_append(
       return (SUPLA_RESULT_FALSE);
     }
 
-#if !defined(ESP8266) && !defined(ESP32) && !defined(ARDUINO) && \
-    !defined(SUPLA_DEVICE)
-    if (errno == ENOMEM) return (SUPLA_RESULT_FALSE);
-#endif
-
     *buffer = new_buffer;
   }
 
