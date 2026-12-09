@@ -13,12 +13,14 @@ class peer_dao : public repository {
   supla_mariadb_access_provider dba;
   int user;
   bool transaction = false;
-  association_t locked;
   bool start_transaction();
   bool call(const std::string &sql);
+  bool call_transaction(const std::string &sql);
   bool select(const std::string &sql, std::vector<std::vector<uint64_t>> *rows,
               size_t columns);
   bool read(const std::string &where, association_t *a, bool lock);
+  bool read_identity(const std::string &sql, identity_t *out,
+                     endpoint_info_t *endpoint = nullptr);
   std::string scope() const;
 
  public:
@@ -26,7 +28,8 @@ class peer_dao : public repository {
   ~peer_dao() override;
   bool begin(uint64_t id, association_t *a) override;
   bool load(uint64_t id, association_t *a) override;
-  bool save(const association_t &a) override;
+  bool acknowledge(const association_t &a, uint32_t root,
+                   peer_ack_t ack) override;
   bool commit() override;
   void rollback() override;
   bool identity(int device, identity_t *out) override;
@@ -35,12 +38,10 @@ class peer_dao : public repository {
   bool reference(uint32_t channel, uint8_t field, uint32_t *out) override;
   bool channel(uint32_t id, channel_info_t *out) override;
   bool device(int id, device_info_t *out) override;
-  bool approval_pairs(uint32_t resource, int device,
-                      std::vector<approval_pair_t> *out) override;
-  bool approval_decisions(uint64_t pair,
-                          std::vector<approval_decision_t> *out) override;
-  bool stream_permissions(int destination, uint32_t resource,
-                          uint8_t *permissions) override;
+  bool endpoint(uint8_t type, uint32_t resource,
+                endpoint_info_t *out) override;
+  bool approval_request(int destination, uint32_t resource,
+                        approval_request_t *out) override;
   bool binding_granted(int source, int destination, uint32_t resource,
                        uint32_t target, bool *out) override;
   bool stream_access(int destination, uint32_t resource,
@@ -50,9 +51,8 @@ class peer_dao : public repository {
       override;
   bool permissions(int destination, uint8_t type, uint32_t resource,
                     bool peer, uint8_t *out) override;
-  bool request_pending(int destination, uint32_t resource,
-                       uint8_t permissions, uint8_t mode,
-                       bool allow = true) override;
+  bool request_pending(int destination, uint32_t resource, uint8_t permissions,
+                       uint8_t mode) override;
   bool project_share(int destination, uint32_t resource,
                      uint32_t target) override;
   bool project_peer(int destination, uint32_t resource) override;
@@ -61,7 +61,8 @@ class peer_dao : public repository {
   bool observe_root(uint64_t id) override;
   bool last_changed_pair(uint64_t *out);
   bool changed_pairs(uint64_t after, size_t limit,
-                     std::vector<std::pair<uint64_t, uint64_t>> *out) override;
+                     std::vector<std::pair<uint64_t, uint64_t>> *out,
+                     uint64_t through = UINT64_MAX);
   bool ack_changed(uint64_t id, uint64_t revision) override;
   bool stream_metadata(uint32_t channel, TDS_SuplaDeviceChannel_E *out);
   bool has_master_dependents(uint32_t channel, bool *out) override;

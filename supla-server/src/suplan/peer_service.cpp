@@ -18,11 +18,9 @@ bool repository::observe_root(uint64_t id) {
   if (!begin(id, &a) || !this->identity(a.source, &identity)) return false;
   if (a.lifecycle == lifecycle_t::draining && !a.source_acked &&
       (a.source_removed ||
-       (a.root && identity.root && a.root != identity.root))) {
-    a.source_acked = true;
-    if (a.destination_acked) a.lifecycle = lifecycle_t::dormant;
-    if (!save(a)) return false;
-  }
+       (a.root && identity.root && a.root != identity.root)) &&
+      !acknowledge(a, a.root, peer_ack_t::empty_source))
+    return false;
   return commit();
 }
 
@@ -322,59 +320,48 @@ std::shared_ptr<std::mutex> association_gate(uint64_t id) {
 peer_service::peer_service(factory_t factory, changed_callback_t changed)
     : factory(factory), changed(changed) {}
 
-bool peer_service::mutate(
-    uint64_t id, const std::function<bool(repository *, association_t *)> &fn) {
-  bool notify = false;
+bool peer_service::cleanup_ack(const association_t &sent, bool source) {
+  bool complete;
   {
-    auto gate = association_gate(id);
+    auto gate = association_gate(sent.id);
     std::lock_guard<std::mutex> lock(*gate);
     auto repo = factory();
-    association_t a;
-    if (!repo->begin(id, &a)) return false;
-    association_t before = a;
-    if (!fn(repo.get(), &a)) {
-      repo->rollback();
-      return false;
-    }
-    notify = !same_state(before, a);
-    if (!repo->commit()) {
+    association_t current;
+    if (!repo->begin(sent.id, &current)) return false;
+    if (!same_state(sent, current) ||
+        current.lifecycle != lifecycle_t::draining ||
+        (source ? current.source_acked : current.destination_acked))
+      return repo->commit();
+    complete = source ? current.destination_acked : current.source_acked;
+    const auto ack = source ? peer_ack_t::empty_source
+                            : peer_ack_t::empty_destination;
+    if (!repo->acknowledge(current, current.root, ack) || !repo->commit()) {
       repo->rollback();
       return false;
     }
   }
-  if (notify && changed) changed(id);
+  if (complete && changed) changed(sent.id);
   return true;
 }
-bool peer_service::cleanup_ack(const association_t &sent, bool source) {
-  return mutate(sent.id, [&](repository *r, association_t *a) {
-    if (!same_state(sent, *a) || a->lifecycle != lifecycle_t::draining)
-      return true;
-    bool &acked = source ? a->source_acked : a->destination_acked;
-    if (acked) return true;
-    acked = true;
-    if (a->source_acked && a->destination_acked) {
-      a->lifecycle = lifecycle_t::dormant;
-    }
-    return r->save(*a);
-  });
+
+static bool needs_request(const approval_request_t &request, uint8_t missing,
+                          bool peer) {
+  return request.status == approval_status::none ||
+         (request.status == approval_status::pending &&
+          (missing_permissions(missing, request.permissions) ||
+           (peer && !request.peer_requested)));
 }
-bool peer_service::observe_root(uint64_t id) {
-  auto gate = association_gate(id);
-  std::lock_guard<std::mutex> lock(*gate);
-  return factory()->observe_root(id);
-}
-bool peer_service::provisioned(const association_t &sent, uint32_t root) {
-  return mutate(sent.id, [&](repository *r, association_t *a) {
-    identity_t identity;
-    if (!same_state(sent, *a)) return true;
-    if (!r->identity(a->source, &identity) || identity.root != root)
-      return false;
-    if (a->root == root && a->provisioned_generation == a->generation)
-      return true;
-    a->root = root;
-    a->provisioned_generation = a->generation;
-    return r->save(*a);
-  });
+
+static void set_request_result(const approval_request_t &request,
+                               TSD_SuplaEnsureResourceAccessResult *result) {
+  if (request.status == approval_status::none) {
+    result->Result = SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED;
+    return;
+  }
+  result->Result = SUPLA_SUPLAN_RESULT_OK;
+  result->AccessStatus = request.status == approval_status::rejected
+                             ? SUPLA_SUPLAN_ACCESS_STATUS_REJECTED
+                             : SUPLA_SUPLAN_ACCESS_STATUS_PENDING_APPROVAL;
 }
 
 TSD_SuplaEnsureResourceAccessResult peer_service::ensure_access(
@@ -390,8 +377,7 @@ TSD_SuplaEnsureResourceAccessResult peer_service::ensure_access(
        q.DeliveryMode != SUPLA_RESOURCE_DELIVERY_SERVER_STREAM)) return result;
   result.DeliveryMode = q.DeliveryMode;
   const bool stream = q.DeliveryMode == SUPLA_RESOURCE_DELIVERY_SERVER_STREAM;
-  if ((!stream && q.DeliveryMode != SUPLA_RESOURCE_DELIVERY_SUPLAN_PEER) ||
-      (stream &&
+  if ((stream &&
        (q.Resource.ResourceType != SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL ||
         q.Permissions != SUPLA_SUPLAN_PERMISSION_READ)) ||
       (q.Resource.ResourceType != SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL &&
@@ -404,34 +390,31 @@ TSD_SuplaEnsureResourceAccessResult peer_service::ensure_access(
   if (stream) return ensure_stream(destination, q.Resource.ResourceId,
                                     q.Flags != 0, nullptr, true);
   auto repo = factory();
-  device_info_t to, from;
-  identity_t accepted;
-  int source = 0, requester = 0;
+  endpoint_info_t endpoint;
   auto fail = [&]() {
     result.Result = SUPLA_SUPLAN_RESULT_PERSISTENCE_ERROR;
     result.AccessStatus = SUPLA_SUPLAN_ACCESS_STATUS_INVALID;
     return result;
   };
-  if (!repo->owner(SUPLA_SUPLAN_RESOURCE_TYPE_DEVICE, destination, &requester))
-    return fail();
-  if (requester != destination) {
+  if (!repo->endpoint(SUPLA_SUPLAN_RESOURCE_TYPE_DEVICE, destination,
+                      &endpoint)) return fail();
+  if (!endpoint.id) {
     result.Result = SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED;
     return result;
   }
-  if (!repo->device(destination, &to) ||
-      !repo->identity(destination, &accepted)) return fail();
-  if (to.protocol < SUPLA_SUPLAN_MIN_PROTO_VERSION ||
-      !(to.flags & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED)) {
+  if (endpoint.device.protocol < SUPLA_SUPLAN_MIN_PROTO_VERSION ||
+      !(endpoint.device.flags & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED)) {
     result.Result = SUPLA_SUPLAN_RESULT_UNSUPPORTED;
     return result;
   }
-  if (to.is_virtual || !accepted.root ||
-      accepted.root == UINT32_MAX) {
+  if (endpoint.device.is_virtual || !endpoint.identity.root ||
+      endpoint.identity.root == UINT32_MAX) {
     result.Result = SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED;
     return result;
   }
-  if (!repo->owner(q.Resource.ResourceType, q.Resource.ResourceId, &source))
-    return fail();
+  if (!repo->endpoint(q.Resource.ResourceType, q.Resource.ResourceId,
+                      &endpoint)) return fail();
+  const int source = endpoint.id;
   if (!source) {
     result.Result = SUPLA_SUPLAN_RESULT_NOT_FOUND;
     return result;
@@ -440,117 +423,93 @@ TSD_SuplaEnsureResourceAccessResult peer_service::ensure_access(
     result.Result = SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED;
     return result;
   }
-  if (q.Resource.ResourceType == SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL) {
-    channel_info_t channel;
-    if (!repo->channel(q.Resource.ResourceId, &channel)) return fail();
-    if (channel.device != source) {
-      result.Result = SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED;
-      return result;
-    }
-    if ((stream && !stream_read_supported(channel)) ||
-        (!stream && (channel.is_virtual ||
-          !manual_permissions_supported(channel, q.Permissions)))) {
-      result.Result = SUPLA_SUPLAN_RESULT_UNSUPPORTED;
-      return result;
-    }
-  }
-  if (!stream) {
-    if (!repo->device(source, &from) || !repo->identity(source, &accepted))
-      return fail();
-    if (from.is_virtual || from.protocol < SUPLA_SUPLAN_MIN_PROTO_VERSION ||
-        !(from.flags & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED)) {
-      result.Result = SUPLA_SUPLAN_RESULT_UNSUPPORTED;
-      return result;
-    }
-    if (!accepted.root || accepted.root == UINT32_MAX ||
-        (q.Resource.ResourceType == SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL &&
-         std::find(accepted.channels.begin(), accepted.channels.end(),
-                   q.Resource.ResourceId) == accepted.channels.end())) {
-      result.Result = SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED;
-      return result;
-    }
-  }
-  uint8_t allowed = 0;
-  if (!repo->permissions(destination, q.Resource.ResourceType,
-                          q.Resource.ResourceId, !stream, &allowed))
-    return fail();
-  if (!missing_permissions(q.Permissions, allowed)) {
-    if (!stream) {
-      association_t association;
-      if (!repo->find(source, destination, &association)) return fail();
-      auto coverage = [&](const association_t &a) {
-        uint8_t mask = 0;
-        for (const auto &entry : a.acl)
-          if ((entry.ResourceType == q.Resource.ResourceType &&
-               entry.ResourceId == q.Resource.ResourceId) ||
-              (entry.ResourceType == SUPLA_SUPLAN_RESOURCE_TYPE_DEVICE &&
-               entry.ResourceId == static_cast<uint32_t>(source)))
-            mask |= entry.Permissions;
-        return a.id && a.lifecycle == lifecycle_t::active &&
-               !a.source_removed && !a.destination_removed &&
-               !missing_permissions(q.Permissions, mask);
-      };
-      // A request may project committed authority, never manufacture an origin.
-      if (!coverage(association)) {
-        if (q.Resource.ResourceType != SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL)
-          return fail();
-        if (!repo->project_peer(destination, q.Resource.ResourceId)) {
-          if (!repo->permissions(destination, q.Resource.ResourceType,
-                                  q.Resource.ResourceId, true, &allowed))
-            return fail();
-          if (!missing_permissions(q.Permissions, allowed)) return fail();
-          result.Result = SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED;
-          return result;
-        }
-        if (!repo->find(source, destination, &association)) return fail();
-        if (!association.id || !coverage(association)) {
-          result.Result = SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED;
-          return result;
-        }
-        if (changed) changed(association.id);
-      } else if (changed && (association.root != accepted.root ||
-                             association.provisioned_generation !=
-                                 association.generation)) {
-        changed(association.id);
-      }
-    }
-    result.Result = SUPLA_SUPLAN_RESULT_OK;
-    result.AccessStatus = SUPLA_SUPLAN_ACCESS_STATUS_GRANTED;
+  const bool channel =
+      q.Resource.ResourceType == SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL;
+  if ((channel && (endpoint.channel.is_virtual ||
+                   !manual_permissions_supported(endpoint.channel,
+                                                 q.Permissions))) ||
+      endpoint.device.is_virtual ||
+      endpoint.device.protocol < SUPLA_SUPLAN_MIN_PROTO_VERSION ||
+      !(endpoint.device.flags & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED)) {
+    result.Result = SUPLA_SUPLAN_RESULT_UNSUPPORTED;
     return result;
   }
-  if (q.Resource.ResourceType != SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL) {
+  const auto &accepted = endpoint.identity;
+  if (!accepted.root || accepted.root == UINT32_MAX ||
+      (channel && !std::binary_search(accepted.channels.begin(),
+                                     accepted.channels.end(),
+                                     q.Resource.ResourceId))) {
     result.Result = SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED;
     return result;
   }
-  std::vector<approval_pair_t> pairs;
-  if (!repo->approval_pairs(q.Resource.ResourceId, destination, &pairs))
+  uint8_t allowed = 0;
+  if (!repo->permissions(destination, q.Resource.ResourceType,
+                         q.Resource.ResourceId, true, &allowed))
     return fail();
-  result.Result = SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED;
-  bool pending_covers = false;
-  for (const auto &pair : pairs) {
-    std::vector<approval_decision_t> decisions;
-    if (!repo->approval_decisions(pair.id, &decisions)) return fail();
-    for (const auto &decision : decisions) {
-      if (decision.status != approval_status::pending &&
-          decision.status != approval_status::rejected)
-        continue;
-      result.Result = SUPLA_SUPLAN_RESULT_OK;
-      result.AccessStatus = decision.status == approval_status::rejected
-                                ? SUPLA_SUPLAN_ACCESS_STATUS_REJECTED
-                                : SUPLA_SUPLAN_ACCESS_STATUS_PENDING_APPROVAL;
-      if (decision.status == approval_status::rejected) return result;
-      pending_covers = decision.delivery_mode == q.DeliveryMode &&
-          !missing_permissions(missing_permissions(q.Permissions, allowed),
-                                decision.permissions);
+  if (missing_permissions(q.Permissions, allowed)) {
+    if (q.Resource.ResourceType != SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL) {
+      result.Result = SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED;
+      return result;
+    }
+    approval_request_t request;
+    if (!repo->approval_request(destination, q.Resource.ResourceId, &request))
+      return fail();
+    if (q.Flags &&
+        needs_request(request, missing_permissions(q.Permissions, allowed),
+                      true)) {
+      if (!repo->request_pending(destination, q.Resource.ResourceId,
+                                 q.Permissions, q.DeliveryMode) ||
+          !repo->permissions(destination, q.Resource.ResourceType,
+                             q.Resource.ResourceId, true, &allowed)) {
+        return fail();
+      }
+      // A concurrent decision can satisfy the demand during the CALL.
+      if (missing_permissions(q.Permissions, allowed) &&
+          !repo->approval_request(destination, q.Resource.ResourceId, &request))
+        return fail();
+    }
+    if (missing_permissions(q.Permissions, allowed)) {
+      set_request_result(request, &result);
+      return result;
     }
   }
-  if (q.Flags && !pending_covers) {
-    if (!repo->request_pending(destination, q.Resource.ResourceId,
-                               q.Permissions, q.DeliveryMode)) return fail();
-    auto current = q;
-    current.Flags = 0;
-    return ensure_access(destination, current);
+  association_t association;
+  if (!repo->find(source, destination, &association)) return fail();
+  auto covers = [&](const association_t &a) {
+    uint8_t mask = 0;
+    for (const auto &entry : a.acl)
+      if ((entry.ResourceType == q.Resource.ResourceType &&
+           entry.ResourceId == q.Resource.ResourceId) ||
+          (entry.ResourceType == SUPLA_SUPLAN_RESOURCE_TYPE_DEVICE &&
+           entry.ResourceId == static_cast<uint32_t>(source)))
+        mask |= entry.Permissions;
+    return a.id && a.lifecycle == lifecycle_t::active && !a.source_removed &&
+           !a.destination_removed && !missing_permissions(q.Permissions, mask);
+  };
+  if (!covers(association)) {
+    if (q.Resource.ResourceType != SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL)
+      return fail();
+    if (!repo->project_peer(destination, q.Resource.ResourceId)) {
+      if (!repo->permissions(destination, q.Resource.ResourceType,
+                             q.Resource.ResourceId, true, &allowed) ||
+          !missing_permissions(q.Permissions, allowed))
+        return fail();
+      result.Result = SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED;
+      return result;
+    }
+    if (!repo->find(source, destination, &association)) return fail();
+    if (!covers(association)) {
+      result.Result = SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED;
+      return result;
+    }
+    if (changed) changed(association.id);
+  } else if (changed &&
+             (association.root != accepted.root ||
+              association.provisioned_generation != association.generation)) {
+    changed(association.id);
   }
+  result.Result = SUPLA_SUPLAN_RESULT_OK;
+  result.AccessStatus = SUPLA_SUPLAN_ACCESS_STATUS_GRANTED;
   return result;
 }
 TSD_SuplaEnsureResourceAccessResult peer_service::ensure_stream(
@@ -594,74 +553,27 @@ TSD_SuplaEnsureResourceAccessResult peer_service::ensure_stream(
     return result;
   }
   if (!missing_permissions(SUPLA_SUPLAN_PERMISSION_READ, allowed)) {
-    if (record_request) {
-      std::vector<approval_pair_t> pairs;
-      if (!repo->approval_pairs(resource, destination, &pairs)) {
-        result.Result = SUPLA_SUPLAN_RESULT_PERSISTENCE_ERROR;
-        return result;
-      }
-      for (const auto &pair : pairs) {
-        std::vector<approval_decision_t> decisions;
-        if (!repo->approval_decisions(pair.id, &decisions)) {
-          result.Result = SUPLA_SUPLAN_RESULT_PERSISTENCE_ERROR;
-          return result;
-        }
-        for (const auto &decision : decisions) {
-          if (decision.status != approval_status::accepted ||
-              decision.delivery_mode == SUPLA_RESOURCE_DELIVERY_SERVER_STREAM ||
-              missing_permissions(SUPLA_SUPLAN_PERMISSION_READ,
-                                  decision.permissions))
-            continue;
-          // Existing consent provenance only. A revoke racing this call must
-          // never turn Flags=0 into a new approval request.
-          if (!repo->request_pending(destination, resource, 1, 2, false)) {
-            result.Result = SUPLA_SUPLAN_RESULT_PERSISTENCE_ERROR;
-            return result;
-          }
-          return ensure_stream(destination, resource, false);
-        }
-      }
-    }
     result.Result = SUPLA_SUPLAN_RESULT_OK;
     result.AccessStatus = SUPLA_SUPLAN_ACCESS_STATUS_GRANTED;
     return result;
   }
-  std::vector<approval_pair_t> pairs;
-  if (!repo->approval_pairs(resource, destination, &pairs)) {
+  approval_request_t request;
+  if (!repo->approval_request(destination, resource, &request)) {
     result.Result = SUPLA_SUPLAN_RESULT_PERSISTENCE_ERROR;
     return result;
   }
-  result.Result = SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED;
-  bool pending = false, stream_mode = false;
-  for (const auto &pair : pairs) {
-    std::vector<approval_decision_t> decisions;
-    if (!repo->approval_decisions(pair.id, &decisions)) {
-      result.Result = SUPLA_SUPLAN_RESULT_PERSISTENCE_ERROR;
-      return result;
-    }
-    for (const auto &decision : decisions) {
-      if (decision.status != approval_status::pending &&
-          decision.status != approval_status::rejected)
-        continue;
-      result.Result = SUPLA_SUPLAN_RESULT_OK;
-      result.AccessStatus = decision.status == approval_status::rejected
-                                ? SUPLA_SUPLAN_ACCESS_STATUS_REJECTED
-                                : SUPLA_SUPLAN_ACCESS_STATUS_PENDING_APPROVAL;
-      if (decision.status == approval_status::rejected) return result;
-      pending = true;
-      stream_mode = decision.delivery_mode ==
-                    SUPLA_RESOURCE_DELIVERY_SERVER_STREAM;
-    }
-  }
-  if (allow_approval && (!pending || !stream_mode)) {
+  if (allow_approval &&
+      needs_request(request, SUPLA_SUPLAN_PERMISSION_READ, false)) {
     if (!repo->request_pending(destination, resource,
-                              SUPLA_SUPLAN_PERMISSION_READ,
-                              SUPLA_RESOURCE_DELIVERY_SERVER_STREAM)) {
+                               SUPLA_SUPLAN_PERMISSION_READ,
+                               SUPLA_RESOURCE_DELIVERY_SERVER_STREAM)) {
       result.Result = SUPLA_SUPLAN_RESULT_PERSISTENCE_ERROR;
       return result;
     }
-    return ensure_stream(destination, resource, false);
+    return ensure_stream(destination, resource, false, nullptr, record_request,
+                         metadata);
   }
+  set_request_result(request, &result);
   return result;
 }
 TSD_SuplaEnsureResourceShareResult peer_service::ensure_share(

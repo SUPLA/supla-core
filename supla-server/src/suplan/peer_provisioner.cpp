@@ -262,7 +262,11 @@ void peer_provisioner::reconnect(int device) {
     // Keep the existing per-association transaction boundary, including a
     // failed observe_root; share the connection, never the transaction.
     repo->rollback();
-    reconcile_locked(id, true, repo.get());
+    bool handed_off = false;
+    if (reconcile_locked(id, true, repo.get(), &handed_off) && handed_off &&
+        a.dirty_revision) {
+      repo->ack_changed(id, a.dirty_revision);
+    }
   }
 }
 peer_provisioner::current_state peer_provisioner::current(repository *repo,
@@ -381,8 +385,16 @@ bool peer_provisioner::reconcile(uint64_t id, bool meaningful_event) {
   std::lock_guard<std::mutex> lock(*gate);
   return reconcile_locked(id, meaningful_event);
 }
+bool peer_provisioner::reconcile_dirty(repository *repo, uint64_t id,
+                                       uint64_t revision) {
+  auto gate = association_gate(id);
+  std::lock_guard<std::mutex> lock(*gate);
+  bool handed_off = false;
+  return reconcile_locked(id, false, repo, &handed_off) &&
+         (!handed_off || repo->ack_changed(id, revision));
+}
 bool peer_provisioner::reconcile_locked(uint64_t id, bool meaningful_event,
-                                       repository *repo) {
+                                        repository *repo, bool *handed_off) {
   schedule_guard update{this, id};
   auto local = repo ? nullptr : factory();
   if (!repo) repo = local.get();
@@ -409,8 +421,14 @@ bool peer_provisioner::reconcile_locked(uint64_t id, bool meaningful_event,
       resolved(old->desired.destination, id);
       retire_completed(id, old);
     }
+    if (handed_off) *handed_off = true;
     return true;
   }
+  // Keep dirty work durable for offline peers. After a runtime handoff, the
+  // durable ACTIVE/DRAINING row and its Device ACKs drive reconnect recovery.
+  if (handed_off && !transport->ready(a.source) &&
+      !transport->ready(a.destination))
+    return true;
   if (!repo->identity(a.source, &identity)) {
     defer();
     return false;
@@ -437,6 +455,7 @@ bool peer_provisioner::reconcile_locked(uint64_t id, bool meaningful_event,
   }
   auto f = flow(id);
   if (!f) return false;
+  if (handed_off) *handed_off = true;
   bool unchanged = same_state(f->desired, a) && f->wire_root == root;
   bool same_revision = f->wire_root == root &&
                        f->desired.source == a.source &&
@@ -625,13 +644,15 @@ void peer_provisioner::on_source(int device,
       }
       bool changed = pair.root != f->wire_root ||
                      pair.provisioned_generation != pair.generation;
-      pair.root = f->wire_root;
-      pair.provisioned_generation = pair.generation;
-      if ((changed && !repo->save(pair)) || !repo->commit()) {
+      if ((changed && !repo->acknowledge(pair, f->wire_root,
+                                        peer_ack_t::provisioned_source)) ||
+          !repo->commit()) {
         repo->rollback();
         db_failure(f.get(), true);
         return;
       }
+      pair.root = f->wire_root;
+      pair.provisioned_generation = pair.generation;
       f->desired = pair;
       bool forward = f->source.key_requested;
       bool rederive = f->force_key && transport->ready(pair.destination);

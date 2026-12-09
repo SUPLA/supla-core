@@ -122,24 +122,13 @@ bool supla_suplan_server_peers::drain_changes() {
   bool success = true;
   while (cursor < last) {
     std::vector<std::pair<uint64_t, uint64_t>> changed;
-    if (!repo.changed_pairs(cursor, 64, &changed)) return false;
+    if (!repo.changed_pairs(cursor, 64, &changed, last)) return false;
     if (changed.empty()) break;
     for (const auto &entry : changed) {
-      // Bound this handoff to the IDs present at entry, even during churn.
-      if (entry.first > last) return success;
       cursor = entry.first;
-      supla_suplan::association_t association;
-      if (!repo.load(entry.first, &association)) {
+      if (!provisioner.reconcile_dirty(&repo, entry.first, entry.second)) {
+        repo.rollback();
         success = false;
-        continue;
-      }
-      if (association.id && (ready(association.source) ||
-                             ready(association.destination))) {
-        if (!provisioner.reconcile(entry.first) ||
-            !repo.ack_changed(entry.first, entry.second)) {
-          repo.rollback();
-          success = false;
-        }
       }
     }
     if (changed.size() < 64) break;

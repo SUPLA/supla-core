@@ -40,6 +40,7 @@
 #include "google/google_home_sync_search_condition.h"
 #include "ipc/on_channel_config_changed_command.h"
 #include "ipc/on_channel_deleted_command.h"
+#include "ipc/on_device_config_changed_command.h"
 #include "ipc/on_device_deleted_command.h"
 #include "jsonconfig/channel/container_config.h"
 #include "jsonconfig/channel/hvac_config.h"
@@ -209,8 +210,7 @@ extern "C" int STDCALL mysql_stmt_prepare(MYSQL_STMT *stmt, const char *query,
       sql004->relation_statement = stmt;
     if (sql004->statement.find("SELECT user_config, properties, MD5(") == 0)
       sql004->config_statement = stmt;
-    if (sql004->statement.find("SELECT COALESCE(BIT_OR(permissions),0) FROM "
-                              "supla_resource_access_grant_valid") == 0)
+    if (sql004->statement.find("SELECT (SELECT BIT_OR(a.permissions)") == 0)
       sql004->permissions_statement = stmt;
   }
   return native(stmt, query, length);
@@ -391,45 +391,116 @@ class DeleteTransport : public peer_transport {
   void diagnostic(uint64_t, int, uint8_t) override { ADD_FAILURE(); }
 };
 
-// Trusted test actor supplies explicit business state through the current Cloud
-// procedure. No JSON reference parsing, origin discovery or grant projection in
-// C++; production Core is exercised separately after this setup.
-void cloud_grant(int user, uint64_t origin, int source, int destination,
-                 uint32_t resource, unsigned permissions,
+namespace {
+struct config_reference {
+  uint32_t channel;
+  std::string key;
+
+  std::string filter() const {
+    return "configuration_channel_id=" + std::to_string(channel) +
+           " AND configuration_key='" + key + "'";
+  }
+};
+
+config_reference configuration(uint32_t channel, uint8_t field) {
+  static const char *hvac_keys[] = {
+      "mainThermometerChannelId", "auxThermometerChannelId",
+      "binarySensorChannelId",    "masterThermostatChannelId",
+      "pumpSwitchChannelId",      "heatOrColdSourceSwitchChannelId"};
+  if (field >= 64)
+    return {channel, "floodSensor:" + std::to_string(field - 64)};
+  if (field >= 32) return {channel, "sensor:" + std::to_string(field - 32)};
+  return {channel, hvac_keys[field - 1]};
+}
+
+bool fixture_execute(supla_mariadb_access_provider *db, const std::string &sql,
+                     bool *changed = nullptr) {
+  MYSQL_STMT *stmt = nullptr;
+  if (!db->stmt_execute(reinterpret_cast<void **>(&stmt), sql.c_str(), nullptr,
+                        0, true))
+    return false;
+  if (changed) *changed = mysql_stmt_affected_rows(stmt) == 1;
+  int result;
+  do {
+    mysql_stmt_free_result(stmt);
+    result = mysql_stmt_next_result(stmt);
+  } while (result == 0);
+  mysql_stmt_close(stmt);
+  return result == -1;
+}
+
+std::string projection(int user, int source, int destination, bool create) {
+  return "CALL supla_suplan_project(" + std::to_string(user) + "," +
+         std::to_string(source) + "," + std::to_string(destination) + "," +
+         std::to_string(create) + ")";
+}
+
+// Trusted fixture actor supplies explicit accepted configuration state. SQL
+// from Cloud owns the technical projection, including old-pair cleanup.
+void cloud_grant(int user, const config_reference &reference, int source,
+                 int destination, uint32_t resource, unsigned permissions,
                  uint32_t binding = 0) {
   supla_mariadb_access_provider db;
   ASSERT_TRUE(db.connect());
   auto execute = [&](const std::string &sql) {
-    MYSQL_STMT *statement = nullptr;
-    if (!db.stmt_execute(reinterpret_cast<void **>(&statement), sql.c_str(),
-                         nullptr, 0, true)) return false;
-    int result;
-    do {
-      mysql_stmt_free_result(statement);
-      result = mysql_stmt_next_result(statement);
-    } while (!result);
-    mysql_stmt_close(statement);
-    return result == -1;
+    return fixture_execute(&db, sql);
   };
-  std::string grants = "[]";
-  if (permissions) {
-    channel_info_t channel;
-    ASSERT_TRUE(peer_dao(user).channel(resource, &channel));
-    grants = "[{\"source\":" + std::to_string(source) +
-        ",\"destination\":" + std::to_string(destination) +
-        ",\"resource\":" + std::to_string(resource) +
-        ",\"permissions\":" + std::to_string(permissions) +
-        ",\"type\":" + std::to_string(channel.type) +
-        ",\"function\":" + std::to_string(channel.function) +
-        ",\"peerEligible\":1,\"requiresPeer\":1,\"bindingTarget\":" +
-        (binding ? std::to_string(binding) : "null") + "}]";
-  }
   ASSERT_TRUE(execute("START TRANSACTION"));
-  bool ok = execute("CALL supla_resource_access_replace(" +
-      std::to_string(user) + ",1," + std::to_string(origin) + ",'" + grants +
-      "')");
-  EXPECT_TRUE(ok);
-  EXPECT_TRUE(execute(ok ? "COMMIT" : "ROLLBACK"));
+  ASSERT_TRUE(
+      execute("SELECT id INTO @fixture_account FROM supla_user WHERE id=" +
+              std::to_string(user) + " FOR UPDATE"));
+  int previous_source = 0, previous_destination = 0;
+  void *stmt = nullptr;
+  const auto filter =
+      "user_id=" + std::to_string(user) + " AND " + reference.filter();
+  ASSERT_TRUE(db.stmt_get_int(
+      &stmt, &previous_source, &previous_destination, nullptr, nullptr,
+      ("SELECT COALESCE(MAX(source_device_id),0),"
+       "COALESCE(MAX(destination_device_id),0) FROM supla_suplan_acl WHERE " +
+       filter)
+          .c_str(),
+      nullptr, 0, true));
+  ASSERT_TRUE(execute("DELETE FROM supla_suplan_acl WHERE " + filter));
+  if (permissions) {
+    ASSERT_EQ(1u, permissions);
+    ASSERT_TRUE(execute(
+        "INSERT INTO supla_suplan_acl "
+        "(user_id,source_device_id,source_channel_id,"
+        "destination_device_id,configuration_channel_id,configuration_key,"
+        "binding_target_channel_id,origin,permissions,status,source_type,"
+        "source_function,created_at) SELECT user_id,iodevice_id,id," +
+        std::to_string(destination) + "," + std::to_string(reference.channel) +
+        ",'" + reference.key + "'," +
+        (binding ? std::to_string(binding) : "NULL") +
+        ",1,1,2,type,func,UTC_TIMESTAMP() FROM supla_dev_channel WHERE id=" +
+        std::to_string(resource)));
+  }
+  if (previous_source && (!permissions || previous_source != source ||
+                          previous_destination != destination)) {
+    ASSERT_TRUE(execute(
+        projection(user, previous_source, previous_destination, false)));
+  }
+  if (permissions)
+    ASSERT_TRUE(execute(projection(user, source, destination, true)));
+  ASSERT_TRUE(execute("COMMIT"));
+}
+
+enum class fixture_approval_status { pending = 1, accepted = 2, rejected = 3 };
+struct manual_entry {
+  int id;
+  unsigned permissions;
+  unsigned revision;
+  fixture_approval_status status;
+  bool peer_requested;
+};
+}  // namespace
+
+static bool provisioned(int user, const association_t &pair, uint32_t root) {
+  peer_dao repo(user);
+  association_t current;
+  return repo.begin(pair.id, &current) && same_state(pair, current) &&
+         repo.acknowledge(current, root, peer_ack_t::provisioned_source) &&
+         repo.commit();
 }
 
 class SupLanPeerDaoIntegrationTest : public testing::Test,
@@ -443,10 +514,7 @@ class SupLanPeerDaoIntegrationTest : public testing::Test,
   uint32_t resource = 0;
   void SetUp() override {
     initTestDatabase();
-    runSqlScript("SupLanM2TestSchema.sql");
-    runSqlScript("SupLanM5TestSchema.sql");
-    runSqlScript("SupLanM7TestSchema.sql");
-    runSqlScript("SupLanCloudGrantContract.sql");
+    runSqlScript("SupLanCloudContract.sql");
     std::string prepared;
     sqlQuery("UPDATE supla_iodevice SET protocol_version=30,flags=flags|524288 "
              "WHERE user_id=2", &prepared);
@@ -484,8 +552,6 @@ class SupLanPeerDaoIntegrationTest : public testing::Test,
                                     {456, {uint32_t(destination_channel)}}));
   }
   void manual_schema() {
-    runSqlScript("SupLanM5TestSchema.sql");
-    runSqlScript("SupLanM7TestSchema.sql");
     std::string out;
     sqlQuery(("UPDATE supla_iodevice SET flags=flags | " +
               std::to_string(SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED) +
@@ -497,7 +563,6 @@ class SupLanPeerDaoIntegrationTest : public testing::Test,
   }
   void stream_schema() {
     manual_schema();
-    runSqlScript("SupLanM7TestSchema.sql");
     supla_mariadb_access_provider db;
     ASSERT_TRUE(db.connect());
     void *stmt = nullptr;
@@ -512,15 +577,28 @@ class SupLanPeerDaoIntegrationTest : public testing::Test,
     return service.ensure_stream(destination, resource, approval, nullptr,
                                  true);
   }
-  std::vector<approval_decision_t> decisions() {
-    auto repo = factory();
-    std::vector<approval_pair_t> pairs;
-    EXPECT_TRUE(repo->approval_pairs(resource, destination, &pairs));
-    std::vector<approval_decision_t> rows;
-    if (!pairs.empty()) {
-      EXPECT_TRUE(repo->approval_decisions(pairs.front().id, &rows));
+  std::vector<manual_entry> decisions() {
+    std::string rows;
+    sqlQuery(("SELECT a.id,a.permissions,a.revision,a.status,a.peer_requested "
+              "FROM supla_suplan_acl a JOIN supla_iodevice d "
+              "ON d.id=a.destination_device_id AND d.user_id=a.user_id "
+              "WHERE a.origin=2 AND a.source_channel_id=" +
+              std::to_string(resource) + " AND a.destination_device_id=" +
+              std::to_string(destination) + " ORDER BY a.id")
+                 .c_str(),
+             &rows);
+    std::istringstream input(rows);
+    std::string headings;
+    std::getline(input, headings);
+    std::vector<manual_entry> result;
+    manual_entry entry{};
+    int status;
+    while (input >> entry.id >> entry.permissions >> entry.revision >> status >>
+           entry.peer_requested) {
+      entry.status = static_cast<fixture_approval_status>(status);
+      result.push_back(entry);
     }
-    return rows;
+    return result;
   }
   TSD_SuplaEnsureResourceAccessResult manual_ensure(uint8_t permissions,
                                                    uint8_t flags = 1) {
@@ -528,77 +606,45 @@ class SupLanPeerDaoIntegrationTest : public testing::Test,
         {1, resource}, permissions, SUPLA_RESOURCE_DELIVERY_SUPLAN_PEER, flags};
     return service.ensure_access(destination, q);
   }
-  int commit_cloud_decision(const approval_decision_t &snapshot,
-                            const char *status) {
-    // Trusted fixture-side Cloud transaction. Core never authors this Grant.
-    // Tests exercise the real migrated procedures, not Cloud PHP validation/UI.
-    auto repo = factory();
-    channel_info_t channel;
-    device_info_t from, to;
-    if (!repo->channel(resource, &channel) || !repo->device(source, &from) ||
-        !repo->device(destination, &to)) return 0;
-    bool peer = !channel.is_virtual && !from.is_virtual &&
-        (from.flags & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED) &&
-        (to.flags & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED);
-    std::string grants = "[]";
-    if (std::string(status) == "ACCEPTED") {
-      grants = "[{\"source\":" + std::to_string(source) +
-          ",\"destination\":" + std::to_string(destination) +
-          ",\"resource\":" + std::to_string(resource) +
-          ",\"permissions\":" + std::to_string(snapshot.permissions) +
-          ",\"type\":" + std::to_string(channel.type) +
-          ",\"function\":" + std::to_string(channel.function) +
-          ",\"peerEligible\":" + std::to_string(peer) +
-          ",\"requiresPeer\":0}]";
-    }
+  int commit_cloud_decision(const manual_entry &snapshot, const char *status) {
     supla_mariadb_access_provider db;
     if (!db.connect()) return 0;
-    auto execute = [&](const std::string &sql, bool *changed = nullptr) {
-      MYSQL_STMT *statement = nullptr;
-      if (!db.stmt_execute(reinterpret_cast<void **>(&statement), sql.c_str(),
-                            nullptr, 0, true)) return false;
-      if (changed) *changed = mysql_stmt_affected_rows(statement) == 1;
-      int result;
-      do {
-        mysql_stmt_free_result(statement);
-        result = mysql_stmt_next_result(statement);
-      } while (result == 0);
-      mysql_stmt_close(statement);
-      return result == -1;
-    };
     int user = 0;
-    void *statement = nullptr;
-    EXPECT_TRUE(db.stmt_get_int(&statement, &user, nullptr, nullptr, nullptr,
-        ("SELECT user_id FROM supla_iodevice WHERE id=" +
-         std::to_string(destination)).c_str(), nullptr, 0, true));
+    void *stmt = nullptr;
+    if (!db.stmt_get_int(&stmt, &user, nullptr, nullptr, nullptr,
+                         ("SELECT user_id FROM supla_iodevice WHERE id=" +
+                          std::to_string(destination))
+                             .c_str(),
+                         nullptr, 0, true))
+      return 0;
+
+    const std::string next = status;
+    const auto match =
+        " WHERE origin=2 AND id=" + std::to_string(snapshot.id) +
+        " AND revision=" + std::to_string(snapshot.revision) +
+        " AND permissions=" + std::to_string(snapshot.permissions) +
+        " AND user_id=" + std::to_string(user);
+    const auto mutation =
+        next == "REMOVED"
+            ? "DELETE FROM supla_suplan_acl" + match
+            : "UPDATE supla_suplan_acl SET status=" +
+                  std::string(next == "ACCEPTED" ? "2,open_request=NULL"
+                                                 : "3,open_request=1") +
+                  ",revision=revision+1,decided_at=UTC_TIMESTAMP()" + match;
     bool changed = false;
-    if (!execute("START TRANSACTION") ||
-        !execute("SELECT id INTO @fixture_account FROM supla_user WHERE id=" +
-                 std::to_string(user) + " FOR UPDATE") || !execute(
-        "UPDATE supla_resource_access_decision SET status='" +
-        std::string(status) + "',open_pair_id=" +
-        (std::string(status) == "REJECTED" ? "pair_id" : "NULL") +
-        " WHERE id=" + std::to_string(snapshot.id) + " AND revision=" +
-        std::to_string(snapshot.revision) + " AND permissions=" +
-        std::to_string(snapshot.permissions) + " AND status<>'REMOVED'",
-        &changed) || !changed) {
-      execute("ROLLBACK");
-      return 0;
-    }
-    bool ok = execute("CALL supla_resource_access_replace(" +
-        std::to_string(user) + ",2," + std::to_string(snapshot.id) +
-        ",'" + grants + "')");
-    // A recorded PEER demand projects the already committed business rights.
-    // STREAM-only approvals deliberately leave no physical association.
-    if (ok && peer && snapshot.delivery_mode == 1 && grants != "[]") {
-      ok = execute("CALL supla_suplan_project(" + std::to_string(user) + "," +
-          std::to_string(source) + "," + std::to_string(destination) + ",1)");
-    }
-    if (!ok || !execute("COMMIT")) {
-      execute("ROLLBACK");
-      return 0;
-    }
-    return 1;
+    if (fixture_execute(&db, "START TRANSACTION") &&
+        fixture_execute(&db,
+                        "SELECT id INTO @fixture_account FROM supla_user "
+                        "WHERE id=" +
+                            std::to_string(user) + " FOR UPDATE") &&
+        fixture_execute(&db, mutation, &changed) && changed &&
+        fixture_execute(
+            &db, projection(user, source, destination,
+                            next == "ACCEPTED" && snapshot.peer_requested)) &&
+        fixture_execute(&db, "COMMIT"))
+      return 1;
+    fixture_execute(&db, "ROLLBACK");
+    return 0;
   }
   association_t state() {
     association_t a;
@@ -607,6 +653,51 @@ class SupLanPeerDaoIntegrationTest : public testing::Test,
     return a;
   }
 };
+
+TEST_F(SupLanPeerDaoIntegrationTest,
+       IdentityDistinguishesAbsentEmptyAndInvalidSnapshots) {
+  supla_mariadb_access_provider db;
+  ASSERT_TRUE(db.connect());
+  const auto endpoint = " WHERE id=" + std::to_string(source);
+  auto set_identity = [&](const std::string &columns) {
+    ASSERT_EQ(
+        0, db.query(("UPDATE supla_iodevice SET " + columns + endpoint).c_str(),
+                    true));
+  };
+  auto repo = factory();
+  identity_t identity;
+  set_identity("suplan_root_epoch=NULL,suplan_accepted_channels=NULL");
+  ASSERT_TRUE(repo->identity(source, &identity));
+  EXPECT_EQ(0u, identity.root);
+  EXPECT_TRUE(identity.channels.empty());
+  set_identity("suplan_root_epoch=123");
+  EXPECT_FALSE(repo->identity(source, &identity));
+  set_identity("suplan_accepted_channels=X''");
+  ASSERT_TRUE(repo->identity(source, &identity));
+  EXPECT_EQ(123u, identity.root);
+  EXPECT_TRUE(identity.channels.empty());
+  set_identity("suplan_accepted_channels=X'0000000000000000'");
+  EXPECT_FALSE(repo->identity(source, &identity));
+  set_identity("suplan_root_epoch=NULL,suplan_accepted_channels=NULL");
+  ASSERT_TRUE(repo->accept_identity(source, {456, {resource}}));
+  ASSERT_TRUE(repo->identity(source, &identity));
+  EXPECT_EQ(456u, identity.root);
+  EXPECT_EQ(std::vector<uint32_t>{resource}, identity.channels);
+}
+
+TEST_F(SupLanPeerDaoIntegrationTest,
+       RegistrationWithoutSupLanPreservesPersistedCapability) {
+  supla_mariadb_access_provider db;
+  ASSERT_TRUE(db.connect());
+  ASSERT_TRUE(fixture_execute(
+      &db, "CALL supla_update_iodevice('Re-registered',0,'test',28,NULL,NULL," +
+               std::to_string(source) + ",0)"));
+  device_info_t device;
+  ASSERT_TRUE(factory()->device(source, &device));
+  EXPECT_EQ(28, device.protocol);
+  EXPECT_TRUE(device.flags & SUPLA_DEVICE_FLAG_SUPLAN_SUPPORTED);
+  EXPECT_EQ(SUPLA_SUPLAN_RESULT_UNSUPPORTED, manual_ensure(1).Result);
+}
 
 TEST_F(SupLanPeerDaoIntegrationTest, OwnershipVerdictSeparatesQueryFailure) {
   auto dao = factory();
@@ -678,7 +769,6 @@ class SupLanHvacIntegrationTest : public SupLanPeerDaoIntegrationTest {
         "home_latitude,home_longitude FROM supla_user WHERE id=2");
     query("UPDATE supla_iodevice SET user_id=99124 WHERE user_id=2");
     query("UPDATE supla_dev_channel SET user_id=99124 WHERE user_id=2");
-    query("UPDATE supla_suplan_device_state SET user_id=99124 WHERE user_id=2");
     factory = [] { return std::make_unique<peer_dao>(99124); };
     service = peer_service(factory, nullptr);
     ASSERT_TRUE(factory()->accept_identity(source, {123, {resource}}));
@@ -829,15 +919,15 @@ TEST_F(SupLanHvacIntegrationTest, DeviceFlagSelectsAllSixIdsOrNumbers) {
         },
         flags);
   }
-  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_resource_access_grant"));
+  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_acl"));
 }
 
 TEST_F(SupLanHvacIntegrationTest,
        DeviceUploadProtectedMergeAndSpoofCannotAuthorize) {
   for (auto current : {0u, local, resource}) {
     config(current);
-    cloud_grant(99124, channel_config_origin(hvac, 1), source, destination,
-                resource, current == resource ? 1 : 0);
+    cloud_grant(99124, configuration(hvac, 1), source, destination, resource,
+                current == resource ? 1 : 0);
     for (auto incoming : {0u, local, resource, other_resource}) {
       with_destination([&](supla_device_channel *channel) {
         TChannelConfig_HVAC wire = {};
@@ -859,7 +949,7 @@ TEST_F(SupLanHvacIntegrationTest,
         EXPECT_EQ(19, merged->MinOnTimeS);
       });
       EXPECT_EQ(current == resource ? 1 : 0,
-                scalar("SELECT COUNT(*) FROM supla_resource_access_grant"));
+                scalar("SELECT COUNT(*) FROM supla_suplan_acl"));
       // Restore the trusted business state for each independent matrix cell.
       config(current);
       }
@@ -903,7 +993,7 @@ TEST_F(SupLanHvacIntegrationTest, LegacyUploadTranslatesAllSixToOwnedIds) {
         EXPECT_EQ(heat, cfg.reference(5));
       },
       0);
-  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_resource_access_grant"));
+  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_acl"));
   EXPECT_EQ(0, scalar("SELECT LOCATE('ChannelNo',user_config) FROM "
                       "supla_dev_channel WHERE id=" + std::to_string(hvac)));
   for (const char *key : hvac_config::reference_keys) {
@@ -968,7 +1058,7 @@ TEST_F(SupLanHvacIntegrationTest,
     std::unique_ptr<supla_json_config> current(channel->get_json_config());
     EXPECT_EQ(0u, hvac_config(current.get()).reference(0));
   }, 0);
-  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_resource_access_grant"));
+  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_acl"));
   config(resource);
 
   with_destination([&](supla_device_channel *channel) {
@@ -992,7 +1082,7 @@ TEST_F(SupLanHvacIntegrationTest, M4EnsureRejectsMalformedBindingIds) {
           std::to_string(hvac));
     EXPECT_EQ(SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED,
               service.ensure_share(destination, share).Result);
-    EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_resource_access_grant"));
+    EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_acl"));
   }
 }
 
@@ -1156,7 +1246,7 @@ TEST_F(SupLanHvacIntegrationTest,
           }
         },
         0);
-    EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_resource_access_grant"));
+    EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_acl"));
     query("UPDATE supla_dev_channel SET user_config='{}' WHERE id=" +
           std::to_string(hvac));
   }
@@ -1262,13 +1352,13 @@ TEST_F(SupLanHvacIntegrationTest,
 
 TEST_F(SupLanHvacIntegrationTest,
        SharedDatabaseVersionCheckRequiresCloudGrantMigration) {
-  EXPECT_STREQ("20261020202651", DB_VERSION);
+  EXPECT_STREQ("20261207154421", DB_VERSION);
   query("DELETE FROM migration_versions");
   query("INSERT INTO migration_versions(version) "
         "VALUES('Version20261016120000')");
   database db;
   EXPECT_FALSE(db.check_db_version(DB_VERSION, 0));
-  query("UPDATE migration_versions SET version='Version20261020202651'");
+  query("UPDATE migration_versions SET version='Version20261207154421'");
   EXPECT_TRUE(db.check_db_version(DB_VERSION, 0));
 }
 }  // namespace
@@ -1312,9 +1402,6 @@ class SupLanHvacWireIntegrationTest : public SupLanHvacIntegrationTest {
         "home_latitude,home_longitude FROM supla_user WHERE id=99124");
     query("UPDATE supla_iodevice SET user_id=99126 WHERE user_id=99124");
     query("UPDATE supla_dev_channel SET user_id=99126 WHERE user_id=99124");
-    query(
-        "UPDATE supla_suplan_device_state SET user_id=99126 WHERE "
-        "user_id=99124");
     factory = [] { return std::make_unique<peer_dao>(99126); };
     service = peer_service(factory, nullptr);
     query("DELETE FROM supla_dev_channel WHERE iodevice_id=" +
@@ -1541,7 +1628,7 @@ class SupLanHvacWireIntegrationTest : public SupLanHvacIntegrationTest {
                                 SUPLA_CHANNELFNC_HVAC_THERMOSTAT);
     query("UPDATE supla_dev_channel SET user_id=99126 WHERE id=" +
           std::to_string(consumer));
-    cloud_grant(99126, channel_config_origin(consumer, 1), source, destination,
+    cloud_grant(99126, configuration(consumer, 1), source, destination,
                 resource, 1);
     ASSERT_TRUE(factory()->accept_identity(source, {123, {}}));
     peer_dao repo(99126);
@@ -1595,7 +1682,7 @@ class SupLanHvacWireIntegrationTest : public SupLanHvacIntegrationTest {
     }
     EXPECT_EQ(240, config.ChannelNumber);
     acknowledge(config);
-    EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_resource_access_grant"));
+    EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_suplan_acl"));
     // A repeated handoff still fails: recovery must retry this marker,
     // rather than skip it and return success after an empty pagination tail.
     EXPECT_FALSE(user->get_suplan_peers()->drain_changes());
@@ -2155,8 +2242,7 @@ TEST_F(SupLanHvacWireIntegrationTest,
        Adr016FlagClearOnReregistrationClosesExistingStream) {
   register_family(SUPLA_CHANNELTYPE_HVAC, SUPLA_CHANNELFNC_HVAC_THERMOSTAT);
   ASSERT_FALSE(HasFatalFailure());
-  cloud_grant(99126, channel_config_origin(hvac, 1), source, destination,
-              resource, 1);
+  cloud_grant(99126, configuration(hvac, 1), source, destination, resource, 1);
   expect_access(resource, SUPLA_SUPLAN_RESULT_OK,
                 SUPLA_SUPLAN_ACCESS_STATUS_GRANTED, 0, 1, 2);
   TSuplaDataPacket packet{};
@@ -2450,8 +2536,6 @@ TEST_F(SupLanHvacWireIntegrationTest,
   register_family(SUPLA_CHANNELTYPE_HVAC, SUPLA_CHANNELFNC_HVAC_THERMOSTAT);
   ASSERT_FALSE(HasFatalFailure());
   peer_dao repo(99126);
-  peer_service previous([] { return std::make_unique<peer_dao>(99126); },
-                        nullptr);
   uint32_t first_channel = 0;
   for (unsigned i = 0; i < 16; ++i) {
     // Historical registered, currently offline Sources in the isolated Core DB.
@@ -2474,11 +2558,11 @@ TEST_F(SupLanHvacWireIntegrationTest,
                                 SUPLA_CHANNELFNC_HVAC_THERMOSTAT);
     query("UPDATE supla_dev_channel SET user_id=99126 WHERE id=" +
           std::to_string(consumer));
-    cloud_grant(99126, channel_config_origin(consumer, 1), owner, destination,
-                channel, 1);
+    cloud_grant(99126, configuration(consumer, 1), owner, destination, channel,
+                1);
     association_t a;
     ASSERT_TRUE(repo.find(owner, destination, &a));
-    ASSERT_TRUE(previous.provisioned(a, 123 + i));
+    ASSERT_TRUE(provisioned(99126, a, 123 + i));
   }
   auto peers = supla_user::find(99126, false)->get_suplan_peers()->peers();
   peers->reconnect(destination);
@@ -2524,8 +2608,6 @@ TEST_F(SupLanHvacWireIntegrationTest,
   register_family(SUPLA_CHANNELTYPE_HVAC, SUPLA_CHANNELFNC_HVAC_THERMOSTAT);
   ASSERT_FALSE(HasFatalFailure());
   peer_dao repo(99126);
-  peer_service previous([] { return std::make_unique<peer_dao>(99126); },
-                        nullptr);
   uint32_t first_channel = 0;
   for (unsigned i = 0; i < 65; ++i) {
     // Historical registered, currently offline Sources in the isolated Core DB.
@@ -2548,19 +2630,19 @@ TEST_F(SupLanHvacWireIntegrationTest,
                                 SUPLA_CHANNELFNC_HVAC_THERMOSTAT);
     query("UPDATE supla_dev_channel SET user_id=99126 WHERE id=" +
           std::to_string(consumer));
-    cloud_grant(99126, channel_config_origin(consumer, 1), owner, destination,
-                channel, 1);
+    cloud_grant(99126, configuration(consumer, 1), owner, destination, channel,
+                1);
     association_t a;
     ASSERT_TRUE(repo.find(owner, destination, &a));
-    ASSERT_TRUE(previous.provisioned(a, 123 + i));
+    ASSERT_TRUE(provisioned(99126, a, 123 + i));
   }
   auto peers = supla_user::find(99126, false)->get_suplan_peers()->peers();
   {
     unsigned pages = 0, bounds = 0;
     Sql004Probe probe;
     probe.fail_execute = [&](const std::string &sql) {
-      if (sql.find("SELECT association_id,revision FROM ") == 0) ++pages;
-      if (sql.find("SELECT COALESCE(MAX(association_id),0)") == 0) {
+      if (sql.find("SELECT id,change_revision FROM ") == 0) ++pages;
+      if (sql.find("SELECT COALESCE(MAX(id),0)") == 0) {
         ++bounds;
         // A different thread must fail explicitly while the gate is held.
         auto other = std::async(std::launch::async, [] {
@@ -2621,13 +2703,10 @@ TEST_F(SupLanHvacWireIntegrationTest,
   ASSERT_TRUE(repo.accept_identity(source, {123, {resource}}));
   // Previously accepted Source context, reconstructed from authoritative DB.
   // Source is now offline. The real Destination socket stays connected.
-  peer_service previous([] { return std::make_unique<peer_dao>(99126); },
-                        nullptr);
-  cloud_grant(99126, channel_config_origin(hvac, 1), source, destination,
-              resource, 1);
+  cloud_grant(99126, configuration(hvac, 1), source, destination, resource, 1);
   association_t a;
   ASSERT_TRUE(repo.find(source, destination, &a));
-  ASSERT_TRUE(previous.provisioned(a, 123));
+  ASSERT_TRUE(provisioned(99126, a, 123));
   auto user = supla_user::find(99126, false);
   ASSERT_NE(nullptr, user);
   auto peers = user->get_suplan_peers()->peers();
@@ -2692,7 +2771,7 @@ TEST_F(SupLanHvacWireIntegrationTest,
       replay.PeerContext, replay.AclRevision, SUPLA_SUPLAN_RESULT_OK};
   // A matched result during a real DAO read outage must cancel the Device
   // watchdog, retain unverified work and recover on its own 5-second deadline.
-  query("RENAME TABLE supla_suplan_peer_association TO m6_unavailable_peer");
+  query("RENAME TABLE supla_suplan_peer_state TO m6_unavailable_peer");
   send_packet(SUPLA_DS_CALL_SET_SUPLAN_DESTINATION_ASSOCIATION_RESULT,
               &ok, sizeof(ok));
   bool db_retry = false;
@@ -2706,7 +2785,7 @@ TEST_F(SupLanHvacWireIntegrationTest,
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   // Restore even when the assertion below fails; this is the isolated test DB.
-  query("RENAME TABLE m6_unavailable_peer TO supla_suplan_peer_association");
+  query("RENAME TABLE m6_unavailable_peer TO supla_suplan_peer_state");
   ASSERT_TRUE(db_retry);
   EXPECT_EQ(1u, PeerProvisionerTestAccess::count(*peers));
   replay = receive_association();  // No new ENSURE, ping or reconnect.
@@ -2716,8 +2795,7 @@ TEST_F(SupLanHvacWireIntegrationTest,
               &ok, sizeof(ok));
   expect_access(resource, SUPLA_SUPLAN_RESULT_OK,
                 SUPLA_SUPLAN_ACCESS_STATUS_GRANTED);
-  cloud_grant(99126, channel_config_origin(hvac, 1), source, destination,
-              resource, 0);
+  cloud_grant(99126, configuration(hvac, 1), source, destination, resource, 0);
   ASSERT_TRUE(peers->reconcile(a.id));
   first = receive_association();
   ASSERT_FALSE(HasFailure());
@@ -2753,8 +2831,8 @@ TEST_F(SupLanHvacWireIntegrationTest,
         " WHERE id=" + std::to_string(resource));
   query("UPDATE supla_dev_channel SET user_config='{\"pumpSwitchChannelId\":" +
         std::to_string(resource) + "}' WHERE id=" + std::to_string(hvac));
-  cloud_grant(99126, channel_config_origin(hvac, 5), destination, source,
-              hvac, 1, resource);
+  cloud_grant(99126, configuration(hvac, 5), destination, source, hvac, 1,
+              resource);
   TDS_SuplaEnsureResourceShare request = {};
   request.SourceResource = {SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL, hvac};
   request.DestinationResource = {SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL, resource};
@@ -2774,9 +2852,9 @@ TEST_F(SupLanHvacWireIntegrationTest,
     }
   }
   ASSERT_TRUE(got);
-  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_resource_access_grant "
-      "WHERE user_id=99126 AND origin_type=1 AND origin_id=" +
-      std::to_string(channel_config_origin(hvac, 5))));
+  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_suplan_acl "
+                      "WHERE user_id=99126 AND origin=1 AND " +
+                      configuration(hvac, 5).filter()));
   association_t a;
   ASSERT_TRUE(peer_dao(99126).find(destination, source, &a));
   EXPECT_EQ(destination, a.source);
@@ -2787,8 +2865,7 @@ TEST_F(SupLanHvacWireIntegrationTest,
   // Authoritative empty config revokes without trusting a replayed SHARE.
   query("UPDATE supla_dev_channel SET user_config='{}' WHERE id=" +
         std::to_string(hvac));
-  cloud_grant(99126, channel_config_origin(hvac, 5), destination, source,
-              hvac, 0);
+  cloud_grant(99126, configuration(hvac, 5), destination, source, hvac, 0);
   send_packet(SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_SHARE, &request,
               sizeof(request));
   got = false;
@@ -2802,7 +2879,7 @@ TEST_F(SupLanHvacWireIntegrationTest,
     }
   }
   ASSERT_TRUE(got);
-  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_resource_access_grant"));
+  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_acl"));
 }
 
 TEST_F(SupLanHvacWireIntegrationTest,
@@ -2940,16 +3017,18 @@ TEST_F(SupLanPeerDaoIntegrationTest,
   ASSERT_TRUE(db.connect());
   ASSERT_TRUE(db.stmt_get_int(
       &statement, &grant_count, nullptr, nullptr, nullptr,
-      ("SELECT COUNT(*) FROM supla_resource_access_grant WHERE "
-       "origin_type=2 AND origin_id=" + std::to_string(rejected.id) +
-       " AND permissions=3").c_str(), nullptr, 0, true));
+      ("SELECT COUNT(*) FROM supla_suplan_acl WHERE "
+       "origin=2 AND id=" +
+       std::to_string(rejected.id) + " AND status=2 AND permissions=2")
+          .c_str(),
+      nullptr, 0, true));
   EXPECT_EQ(1, grant_count);
   ASSERT_EQ(1, commit_cloud_decision(decisions().front(), "REMOVED"));
   EXPECT_TRUE(state().acl.empty());
   EXPECT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_PENDING_APPROVAL,
             manual_ensure(1).AccessStatus);
   rows = decisions();
-  ASSERT_EQ(2u, rows.size());
+  ASSERT_EQ(1u, rows.size());
   EXPECT_NE(read.id, rows.back().id);
   // remove Pending
   ASSERT_EQ(1, commit_cloud_decision(rows.back(), "REMOVED"));
@@ -2985,7 +3064,7 @@ TEST_F(SupLanPeerDaoIntegrationTest,
   device.join();
   const auto rows = decisions();
   ASSERT_FALSE(rows.empty());
-  EXPECT_EQ(approval_status::pending, rows.back().status);
+  EXPECT_EQ(fixture_approval_status::pending, rows.back().status);
   EXPECT_EQ(2, rows.back().permissions);
   if (accepted) {
     ASSERT_EQ(2u, rows.size());
@@ -3029,7 +3108,7 @@ TEST_F(SupLanPeerDaoIntegrationTest,
   EXPECT_EQ(SUPLA_SUPLAN_RESULT_UNSUPPORTED, manual_ensure(4).Result);
   // Reads never rewrite business ACL.
   EXPECT_TRUE(same_state(before, state()));
-  EXPECT_EQ(approval_status::accepted, decisions().front().status);
+  EXPECT_EQ(fixture_approval_status::accepted, decisions().front().status);
 }
 
 TEST_F(SupLanHvacWireIntegrationTest, PeerEnsureWaitsForRegistrationReplay) {
@@ -3058,7 +3137,6 @@ TEST_F(SupLanHvacWireIntegrationTest, PeerEnsureWaitsForRegistrationReplay) {
 
 TEST_F(SupLanHvacWireIntegrationTest,
        M5RegisteredDeviceEnsureAndCommittedIpcDecisionUseProductionDispatch) {
-  runSqlScript("SupLanM5TestSchema.sql");
   register_family(SUPLA_CHANNELTYPE_HVAC, SUPLA_CHANNELFNC_HVAC_THERMOSTAT);
   ASSERT_FALSE(HasFatalFailure());
   query("UPDATE supla_iodevice SET protocol_version=30 WHERE user_id=99126");
@@ -3066,32 +3144,29 @@ TEST_F(SupLanHvacWireIntegrationTest,
   ASSERT_TRUE(repo.accept_identity(source, {123, {resource}}));
   expect_access(resource, SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED,
                 SUPLA_SUPLAN_ACCESS_STATUS_INVALID);
-  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_resource_access_decision"));
+  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_acl WHERE origin=2"));
   for (int i = 0; i < 3; ++i)
     expect_access(resource, SUPLA_SUPLAN_RESULT_OK,
                   SUPLA_SUPLAN_ACCESS_STATUS_PENDING_APPROVAL, 1);
-  ASSERT_EQ(1, scalar("SELECT COUNT(*) FROM supla_resource_access_decision"));
-  EXPECT_EQ(1, scalar("SELECT revision FROM supla_resource_access_decision"));
-  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_resource_access_grant"));
+  ASSERT_EQ(1, scalar("SELECT COUNT(*) FROM supla_suplan_acl WHERE origin=2"));
+  EXPECT_EQ(1, scalar("SELECT revision FROM supla_suplan_acl WHERE origin=2"));
+  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_acl WHERE status=2"));
   // Committed Cloud boundary; the same existing IPC command carries no grant.
   ASSERT_EQ(1, commit_cloud_decision(decisions().front(), "ACCEPTED"));
   testing::IpcSocketAdapterMock socket(-1);
   EXPECT_CALL(socket, send_data(std::string("OK:99126\n"))).Times(1);
-  supla_on_channel_config_changed_command command(&socket);
-  std::string input = "USER-ON-CHANNEL-CONFIG-CHANGED:99126," +
-      std::to_string(source) + "," + std::to_string(resource) + "," +
-      std::to_string(SUPLA_CHANNELTYPE_THERMOMETER) + "," +
-      std::to_string(SUPLA_CHANNELFNC_THERMOMETER) + "," +
-      std::to_string(CONFIG_CHANGE_SCOPE_RELATIONS) + "\n";
+  supla_on_device_config_changed_command command(&socket);
+  std::string input = "USER-ON-DEVICE-CONFIG-CHANGED:99126," +
+                      std::to_string(destination) + "\n";
   std::vector<char> buffer(input.begin(), input.end());
   buffer.push_back(0);
   ASSERT_TRUE(command.process_command(buffer.data(), buffer.size(),
                                       input.size()));
   expect_access(resource, SUPLA_SUPLAN_RESULT_OK,
                 SUPLA_SUPLAN_ACCESS_STATUS_GRANTED, 1);
-  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_resource_access_grant WHERE "
-                     "origin_type=2 AND permissions=1"));
-  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_resource_access_decision"));
+  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_suplan_acl WHERE "
+                      "origin=2 AND permissions=1"));
+  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_suplan_acl WHERE origin=2"));
 }
 
 TEST_F(SupLanPeerDaoIntegrationTest,
@@ -3108,7 +3183,7 @@ TEST_F(SupLanPeerDaoIntegrationTest,
             stream_ensure(true).AccessStatus);
   auto pending = decisions();
   ASSERT_EQ(1u, pending.size());
-  EXPECT_EQ(SUPLA_RESOURCE_DELIVERY_SERVER_STREAM, pending[0].delivery_mode);
+  EXPECT_FALSE(pending[0].peer_requested);
   for (int i = 0; i < 5; ++i)
     EXPECT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_PENDING_APPROVAL,
               stream_ensure(true).AccessStatus);
@@ -3139,7 +3214,8 @@ TEST_F(SupLanPeerDaoIntegrationTest, M7VirtualKeepsRealOwnerNoIdentityOrPeer) {
             std::to_string(source))
                .c_str(),
            &out);
-  sqlQuery(("DELETE FROM supla_suplan_device_state WHERE device_id=" +
+  sqlQuery(("UPDATE supla_iodevice SET "
+            "suplan_root_epoch=NULL,suplan_accepted_channels=NULL WHERE id=" +
             std::to_string(source))
                .c_str(),
            &out);
@@ -3153,26 +3229,41 @@ TEST_F(SupLanPeerDaoIntegrationTest, M7VirtualKeepsRealOwnerNoIdentityOrPeer) {
 }
 
 TEST_F(SupLanPeerDaoIntegrationTest,
-       M7ReusedDecisionProvenanceIsRevisionedAndIdempotent) {
+       M7StreamReadPreservesPendingPeerControlAndFirstApprovalProjects) {
   stream_schema();
   ASSERT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_PENDING_APPROVAL,
-            manual_ensure(1).AccessStatus);
+            manual_ensure(2).AccessStatus);
   auto pending = decisions().front();
-  EXPECT_EQ(1, pending.delivery_mode);
+  EXPECT_TRUE(pending.peer_requested);
+  EXPECT_EQ(2, pending.permissions);
   EXPECT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_PENDING_APPROVAL,
             stream_ensure(true).AccessStatus);
   auto stream_pending = decisions().front();
-  EXPECT_EQ(2, stream_pending.delivery_mode);
-  EXPECT_EQ(pending.revision + 1, stream_pending.revision);
-  // Stale displayed snapshot.
-  EXPECT_EQ(0, commit_cloud_decision(pending, "ACCEPTED"));
-  ASSERT_EQ(1, commit_cloud_decision(stream_pending, "ACCEPTED"));
-  auto accepted = decisions().front();
-  for (int i = 0; i < 5; ++i)
-    EXPECT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_GRANTED, stream_ensure().AccessStatus);
-  ASSERT_EQ(1u, decisions().size());
-  EXPECT_EQ(accepted.revision, decisions().front().revision);
-  EXPECT_EQ(accepted.id, decisions().front().id);
+  EXPECT_TRUE(stream_pending.peer_requested);
+  EXPECT_EQ(pending.revision, stream_pending.revision);
+  ASSERT_EQ(1, commit_cloud_decision(pending, "ACCEPTED"));
+  ASSERT_EQ(1u, state().acl.size());
+  EXPECT_EQ(2, state().acl.front().Permissions);
+}
+
+TEST_F(SupLanPeerDaoIntegrationTest,
+       M7PeerControlExtendsOpenStreamReadAndFencesDisplayedApproval) {
+  stream_schema();
+  ASSERT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_PENDING_APPROVAL,
+            stream_ensure(true).AccessStatus);
+  auto pending = decisions().front();
+  EXPECT_FALSE(pending.peer_requested);
+  ASSERT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_PENDING_APPROVAL,
+            manual_ensure(2).AccessStatus);
+  auto extended = decisions().front();
+  EXPECT_TRUE(extended.peer_requested);
+  EXPECT_EQ(pending.id, extended.id);
+  EXPECT_EQ(pending.revision + 1, extended.revision);
+  EXPECT_EQ(2, extended.permissions);
+  ASSERT_EQ(0, commit_cloud_decision(pending, "ACCEPTED"));
+  ASSERT_EQ(1, commit_cloud_decision(extended, "ACCEPTED"));
+  ASSERT_EQ(1u, state().acl.size());
+  EXPECT_EQ(2, state().acl.front().Permissions);
 }
 
 TEST_F(SupLanPeerDaoIntegrationTest,
@@ -3195,11 +3286,11 @@ TEST_F(SupLanPeerDaoIntegrationTest,
   const auto reused = decisions().front();
   EXPECT_EQ(accepted.id, reused.id);
   EXPECT_EQ(2, reused.permissions);
-  EXPECT_EQ(2, reused.delivery_mode);
-  EXPECT_EQ(accepted.revision + 1, reused.revision);
+  EXPECT_TRUE(reused.peer_requested);
+  EXPECT_EQ(accepted.revision, reused.revision);
   EXPECT_TRUE(same_state(before, state()));
-  EXPECT_EQ(0, commit_cloud_decision(accepted, "REMOVED"));
-  EXPECT_TRUE(same_state(before, state()));
+  EXPECT_EQ(1, commit_cloud_decision(accepted, "REMOVED"));
+  EXPECT_TRUE(state().acl.empty());
 }
 
 TEST_F(SupLanPeerDaoIntegrationTest,
@@ -3274,16 +3365,16 @@ TEST_F(SupLanPeerDaoIntegrationTest,
 
 TEST_F(SupLanHvacWireIntegrationTest,
        M7VirtualApprovalSnapshotExpiryAndTerminal) {
-  runSqlScript("SupLanM5TestSchema.sql");
-  runSqlScript("SupLanM7TestSchema.sql");
   query(
       "UPDATE supla_iodevice SET flags=0,protocol_version=0,is_virtual=1 "
       "WHERE id=" +
       std::to_string(source));
   query("UPDATE supla_dev_channel SET is_virtual=1 WHERE id=" +
         std::to_string(resource));
-  query("DELETE FROM supla_suplan_device_state WHERE device_id=" +
-        std::to_string(source));
+  query(
+      "UPDATE supla_iodevice SET "
+      "suplan_root_epoch=NULL,suplan_accepted_channels=NULL WHERE id=" +
+      std::to_string(source));
   query(
       "INSERT INTO supla_dev_channel_value "
       "(user_id,channel_id,value,valid_to,update_time) "
@@ -3424,15 +3515,13 @@ TEST_F(SupLanHvacWireIntegrationTest, FlaggedV29RegistersWithoutSupLan) {
 }
 
 TEST_F(SupLanHvacWireIntegrationTest, M7UnflaggedV30CannotRequestStream) {
-  runSqlScript("SupLanM5TestSchema.sql");
-  runSqlScript("SupLanM7TestSchema.sql");
   register_existing_family(SUPLA_CHANNELTYPE_HVAC,
                            SUPLA_CHANNELFNC_HVAC_THERMOSTAT,
                            SUPLA_CHANNELFNC_HVAC_THERMOSTAT, false, false);
   ASSERT_FALSE(HasFatalFailure());
   expect_access(resource, SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED,
                 SUPLA_SUPLAN_ACCESS_STATUS_INVALID, 1, 1, 2);
-  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_resource_access_decision"));
+  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_acl WHERE origin=2"));
   TSuplaDataPacket packet{};
   EXPECT_FALSE(receive_packet(&packet, 100));
   auto user = supla_user::find(99126, false);
@@ -3444,8 +3533,6 @@ TEST_F(SupLanHvacWireIntegrationTest, M7UnflaggedV30CannotRequestStream) {
 
 TEST_F(SupLanHvacWireIntegrationTest,
        M7PhysicalLegacySourcePublishesValueAndDisconnectWithoutPeer) {
-  runSqlScript("SupLanM5TestSchema.sql");
-  runSqlScript("SupLanM7TestSchema.sql");
   register_family(SUPLA_CHANNELTYPE_HVAC, SUPLA_CHANNELFNC_HVAC_THERMOSTAT);
   ASSERT_FALSE(HasFatalFailure());
   {
@@ -3662,8 +3749,7 @@ TEST_F(SupLanHvacIntegrationTest,
   // This independent committed right must survive every untrusted CAS merge.
   auto independent_consumer = add_channel(source, 238, SUPLA_CHANNELTYPE_HVAC,
                                          SUPLA_CHANNELFNC_HVAC_THERMOSTAT);
-  const auto independent_origin =
-      channel_config_origin(independent_consumer, 1);
+  const auto independent_origin = configuration(independent_consumer, 1);
   cloud_grant(99124, independent_origin, destination, source, local, 1);
   for (uint8_t field : {1, 5, 41, 83}) {
     query("UPDATE supla_dev_channel SET user_config='{}' WHERE id=" +
@@ -3706,23 +3792,24 @@ TEST_F(SupLanHvacIntegrationTest,
       query("UPDATE supla_dev_channel SET user_config='" + root +
             "' WHERE id=" + std::to_string(hvac));
       int owner = id == other_resource ? other_source : source;
-      cloud_grant(99124, channel_config_origin(hvac, field),
+      cloud_grant(99124, configuration(hvac, field),
                   binding ? destination : owner, binding ? owner : destination,
                   binding ? hvac : id, id ? 1 : 0, binding ? id : 0);
     };
     auto verify_grants = [&](uint32_t selected) {
       EXPECT_EQ(selected ? 2 : 1,
-                scalar("SELECT COUNT(*) FROM supla_resource_access_grant"));
-      EXPECT_EQ(selected ? 1 : 0, scalar(
-          "SELECT COUNT(*) FROM supla_resource_access_grant WHERE "
-          "origin_type=1 AND origin_id=" +
-          std::to_string(channel_config_origin(hvac, field)) +
-          " AND resource_id=" + std::to_string(binding ? hvac : selected)));
+                scalar("SELECT COUNT(*) FROM supla_suplan_acl"));
+      EXPECT_EQ(selected ? 1 : 0,
+                scalar("SELECT COUNT(*) FROM supla_suplan_acl WHERE "
+                       "origin=1 AND " +
+                       configuration(hvac, field).filter() +
+                       " AND source_channel_id=" +
+                       std::to_string(binding ? hvac : selected)));
 
-      EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_resource_access_grant "
-                          "WHERE origin_type=1 AND origin_id=" +
-                          std::to_string(independent_origin) +
-                          " AND resource_id=" + std::to_string(local) +
+      EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_suplan_acl "
+                          "WHERE origin=1 AND " +
+                          independent_origin.filter() +
+                          " AND source_channel_id=" + std::to_string(local) +
                           " AND permissions=1"));
       association_t independent;
       ASSERT_TRUE(factory()->find(destination, source, &independent));
@@ -3822,7 +3909,7 @@ TEST_F(SupLanHvacIntegrationTest,
         }
       });
     }
-    cloud_grant(99124, channel_config_origin(hvac, field), source, destination,
+    cloud_grant(99124, configuration(hvac, field), source, destination,
                 resource, 0);
   }
 }
@@ -3866,12 +3953,9 @@ class SupLanCloudGrantIntegrationTest : public testing::Test,
   }
   void SetUp() override {
     initTestDatabase();
-    runSqlScript("SupLanM2TestSchema.sql");
-    runSqlScript("SupLanM5TestSchema.sql");
-    runSqlScript("SupLanM7TestSchema.sql");
     // Pinned test-only SQL snapshot; production migrations belong to Cloud.
     // The standard Core runner needs no sibling checkout or generator.
-    runSqlScript("SupLanCloudGrantContract.sql");
+    runSqlScript("SupLanCloudContract.sql");
     ASSERT_TRUE(admin.connect());
     source = scalar("SELECT MIN(id) FROM supla_iodevice WHERE user_id=2");
     destination = scalar("SELECT MAX(id) FROM supla_iodevice WHERE user_id=2");
@@ -3908,53 +3992,36 @@ class SupLanCloudGrantIntegrationTest : public testing::Test,
                    std::string(name) + " TO 'suplan_core_test'@'%'");
     }
   }
-  void replace(uint16_t type, uint64_t origin, unsigned permissions,
-               bool requires_peer = true, uint32_t binding = 0) {
-    std::string grants = "[]";
-    if (permissions) {
-      int source_type = scalar("SELECT type FROM supla_dev_channel WHERE id=" +
-                               std::to_string(resource));
-      int function = scalar("SELECT func FROM supla_dev_channel WHERE id=" +
-                            std::to_string(resource));
-      bool peer = scalar("SELECT COUNT(*) FROM supla_iodevice WHERE id=" +
-          std::to_string(source) + " AND is_virtual=0 "
-          "AND (flags & 524288)<>0") == 1;
-      grants = "[{\"source\":" + std::to_string(source) +
-          ",\"destination\":" + std::to_string(destination) +
-          ",\"resource\":" + std::to_string(resource) +
-          ",\"permissions\":" + std::to_string(permissions) +
-          ",\"type\":" + std::to_string(source_type) +
-          ",\"function\":" + std::to_string(function) +
-          ",\"peerEligible\":" + std::to_string(peer) + ",\"requiresPeer\":" +
-          std::to_string(requires_peer) + ",\"bindingTarget\":" +
-          (binding ? std::to_string(binding) : "null") + "}]";
-    }
-    // Trusted Cloud-like business transaction, outside the restricted Core
-    // probe. This tests Core consumption, not Cloud's PHP grant producer.
+  void set_config_entry(const config_reference &reference, unsigned permissions,
+                        uint32_t binding = 0) {
+    cloud_grant(2, reference, source, destination, resource, permissions,
+                binding);
+  }
+
+  void set_manual_entry(int id, unsigned permissions, bool create_peer = true) {
     execute("START TRANSACTION");
-    if (type == USER_APPROVAL_ORIGIN && permissions) {
+    execute(
+        "SELECT id INTO @fixture_account FROM supla_user WHERE id=2 FOR "
+        "UPDATE");
+    if (permissions) {
       execute(
-          "INSERT INTO supla_resource_access_pair(user_id,"
-          "destination_device_id,source_channel_id,source_device_id) "
-          "VALUES(2," +
-          std::to_string(destination) + "," + std::to_string(resource) + "," +
-          std::to_string(source) + ") ON DUPLICATE KEY UPDATE id=id");
-      execute(
-          "INSERT INTO supla_resource_access_decision(id,pair_id,status,"
-          "permissions,requested_delivery_mode) SELECT " +
-          std::to_string(origin) + ",id,'ACCEPTED'," +
-          std::to_string(permissions) +
-          ",2 FROM "
-          "supla_resource_access_pair WHERE user_id=2 AND "
-          "destination_device_id=" +
-          std::to_string(destination) +
-          " AND source_channel_id=" + std::to_string(resource) +
-          " AND NOT EXISTS(SELECT 1 FROM "
-          "supla_resource_access_decision WHERE id=" +
-          std::to_string(origin) + ")");
+          "INSERT INTO supla_suplan_acl (id,user_id,source_device_id,"
+          "source_channel_id,destination_device_id,origin,permissions,status,"
+          "peer_requested,source_type,source_function,created_at,decided_at) "
+          "SELECT " +
+          std::to_string(id) + ",user_id,iodevice_id,id," +
+          std::to_string(destination) + ",2," + std::to_string(permissions) +
+          ",2," + std::to_string(create_peer) +
+          ",type,func,UTC_TIMESTAMP(),"
+          "UTC_TIMESTAMP() FROM supla_dev_channel WHERE id=" +
+          std::to_string(resource) +
+          " ON DUPLICATE KEY UPDATE status=2,"
+          "open_request=NULL,revision=revision+1,decided_at=UTC_TIMESTAMP()");
+    } else {
+      execute("DELETE FROM supla_suplan_acl WHERE origin=2 AND id=" +
+              std::to_string(id));
     }
-    execute("CALL supla_resource_access_replace(2," + std::to_string(type) +
-            "," + std::to_string(origin) + ",'" + grants + "')");
+    execute(projection(2, source, destination, permissions && create_peer));
     execute("COMMIT");
   }
   association_t state() {
@@ -3965,8 +4032,8 @@ class SupLanCloudGrantIntegrationTest : public testing::Test,
 };
 TEST_F(SupLanCloudGrantIntegrationTest,
        RestrictedAccountProjectsCommittedRightsAndCommitsExactSourceContext) {
-  const auto origin = channel_config_origin(consumer, 1);
-  replace(1, origin, 1);
+  const auto origin = configuration(consumer, 1);
+  set_config_entry(origin, 1);
   auto initial = state();
   ASSERT_EQ(1u, initial.acl.size());
   ASSERT_EQ(resource, initial.acl[0].ResourceId);
@@ -3976,22 +4043,36 @@ TEST_F(SupLanCloudGrantIntegrationTest,
     Sql004Probe probe;
     probe.restricted = true;
     // Source OK persists root without changing the acknowledged ACL counters.
-    EXPECT_TRUE(service.provisioned(initial, 123));
-    auto committed = state();
-    EXPECT_EQ(123u, committed.root);
-    EXPECT_EQ(initial.generation, committed.provisioned_generation);
-    EXPECT_EQ(initial.generation, committed.generation);
-    EXPECT_EQ(initial.revision, committed.revision);
+    EXPECT_TRUE(provisioned(2, initial, 123));
+    EXPECT_EQ(2u, probe.selects);
     EXPECT_EQ(0u, probe.dml);
     EXPECT_EQ(1u, probe.calls);
     probe.finish("adr013-source-ok");
   }
-  replace(2, 90001, 1,
-          false);  // Independent Accepted/transport-neutral origin.
+  auto committed = state();
+  EXPECT_EQ(123u, committed.root);
+  EXPECT_EQ(initial.generation, committed.provisioned_generation);
+  EXPECT_EQ(initial.generation, committed.generation);
+  EXPECT_EQ(initial.revision, committed.revision);
+  {
+    Sql004Probe probe;
+    probe.restricted = true;
+    const TDS_SuplaEnsureResourceAccess read{
+        {SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL, resource},
+        SUPLA_SUPLAN_PERMISSION_READ, SUPLA_RESOURCE_DELIVERY_SUPLAN_PEER, 0};
+    EXPECT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_GRANTED,
+              service.ensure_access(destination, read).AccessStatus);
+    EXPECT_EQ(4u, probe.selects);
+    EXPECT_EQ(0u, probe.calls);
+    EXPECT_EQ(0u, probe.dml);
+    probe.finish("peer-ensure-existing-grant");
+  }
+  set_manual_entry(90001, 1,
+                   false);  // Independent Accepted/transport-neutral origin.
   auto accepted = state();
-  replace(1, origin, 0);
+  set_config_entry(origin, 0);
   EXPECT_TRUE(same_state(accepted, state()));
-  replace(2, 90001, 0);
+  set_manual_entry(90001, 0);
   auto draining = state();
   EXPECT_EQ(lifecycle_t::draining, draining.lifecycle);
   EXPECT_EQ(accepted.revision + 1, draining.revision);
@@ -4019,24 +4100,22 @@ TEST_F(SupLanCloudGrantIntegrationTest,
           std::to_string(resource));
   ASSERT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_PENDING_APPROVAL,
             service.ensure_stream(destination, resource, true).AccessStatus);
-  const auto pending = scalar("SELECT id FROM supla_resource_access_decision");
+  const auto pending = scalar("SELECT id FROM supla_suplan_acl WHERE origin=2");
   const auto revision =
-      scalar("SELECT revision FROM supla_resource_access_decision");
-  const auto origin = channel_config_origin(consumer, 1);
-  replace(1, origin, 1);
+      scalar("SELECT revision FROM supla_suplan_acl WHERE origin=2");
+  const auto origin = configuration(consumer, 1);
+  set_config_entry(origin, 1);
   const auto read = state();
   for (int i = 0; i < 3; ++i)
     EXPECT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_GRANTED,
               service.ensure_stream(destination, resource, true).AccessStatus);
-  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_resource_access_decision"));
+  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_suplan_acl WHERE origin=2"));
   EXPECT_EQ(revision,
-            scalar("SELECT revision FROM supla_resource_access_decision"));
-  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_resource_access_decision "
-                     "WHERE status='PENDING'"));
-  execute("UPDATE supla_resource_access_decision SET status='ACCEPTED',"
-          "open_pair_id=NULL WHERE id=" + std::to_string(pending));
-  replace(2, pending, 1, false);
-  replace(1, origin, 0);
+            scalar("SELECT revision FROM supla_suplan_acl WHERE origin=2"));
+  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_suplan_acl "
+                      "WHERE origin=2 AND status=1"));
+  set_manual_entry(pending, 1, false);
+  set_config_entry(origin, 0);
   EXPECT_TRUE(same_state(read, state()));
   TDS_SuplaEnsureResourceAccess request{{1, resource}, 2, 1, 1};
   {
@@ -4047,10 +4126,11 @@ TEST_F(SupLanCloudGrantIntegrationTest,
     EXPECT_EQ(0u, probe.dml);
   }
   EXPECT_TRUE(same_state(read, state()));
-  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_resource_access_decision "
-                     "WHERE status='PENDING' AND permissions=2"));
-  execute("UPDATE supla_resource_access_decision SET status='REJECTED' "
-          "WHERE status='PENDING'");
+  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_suplan_acl "
+                      "WHERE origin=2 AND status=1 AND permissions=2"));
+  execute(
+      "UPDATE supla_suplan_acl SET status=3,revision=revision+1 "
+      "WHERE status=1");
   EXPECT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_REJECTED,
             service.ensure_access(destination, request).AccessStatus);
   request.Permissions = 1;
@@ -4060,14 +4140,14 @@ TEST_F(SupLanCloudGrantIntegrationTest,
 }
 TEST_F(SupLanCloudGrantIntegrationTest,
        DirtyMarkerCompareAndClearDoesNotAcknowledgeDeviceOrNewerChange) {
-  const auto origin = channel_config_origin(consumer, 1);
-  replace(1, origin, 1);
+  const auto origin = configuration(consumer, 1);
+  set_config_entry(origin, 1);
   peer_dao dao(2);
   std::vector<std::pair<uint64_t, uint64_t>> markers;
   ASSERT_TRUE(dao.changed_pairs(0, 64, &markers));
   ASSERT_EQ(1u, markers.size());
   auto first = markers.front();
-  replace(1, origin, 2);
+  set_config_entry(origin, 0);
   {
     Sql004Probe probe;
     probe.restricted = true;
@@ -4085,10 +4165,44 @@ TEST_F(SupLanCloudGrantIntegrationTest,
   }
 }
 TEST_F(SupLanCloudGrantIntegrationTest,
+       DirtyHandoffWaitsForOnlinePeerAndReplaySurvivesRestart) {
+  set_config_entry(configuration(consumer, 1), 1);
+  class SourceTransport : public DeleteTransport {
+   public:
+    int online = 0;
+    bool ready(int device) override { return device == online; }
+  } transport;
+  peer_dao dao(2);
+  auto desired = state();
+  ASSERT_GT(desired.dirty_revision, 0u);
+  {
+    peer_provisioner peers(factory, &transport);
+    ASSERT_TRUE(
+        peers.reconcile_dirty(&dao, desired.id, desired.dirty_revision));
+    EXPECT_EQ(desired.dirty_revision, state().dirty_revision);
+    EXPECT_TRUE(transport.sources.empty());
+
+    transport.online = source;
+    ASSERT_TRUE(
+        peers.reconcile_dirty(&dao, desired.id, desired.dirty_revision));
+    EXPECT_EQ(0u, state().dirty_revision);
+    ASSERT_EQ(1u, transport.sources.size());
+    EXPECT_EQ(0u, state().root);
+    EXPECT_FALSE(state().source_acked);
+  }
+  peer_provisioner restarted(factory, &transport);
+  restarted.reconnect(source);
+  ASSERT_EQ(2u, transport.sources.size());
+  EXPECT_EQ(desired.revision, transport.sources.back().AclRevision);
+  ASSERT_EQ(1u, transport.sources.back().AclEntryCount);
+  EXPECT_EQ(resource, transport.sources.back().Acl[0].ResourceId);
+}
+
+TEST_F(SupLanCloudGrantIntegrationTest,
        PendingRejectedAndTransportNeutralApprovalNeverAuthorCoreGrants) {
   auto access = service.ensure_stream(destination, resource, false);
   EXPECT_EQ(SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED, access.Result);
-  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_resource_access_pair"));
+  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_acl"));
   {
     Sql004Probe probe;
     probe.restricted = true;
@@ -4099,15 +4213,14 @@ TEST_F(SupLanCloudGrantIntegrationTest,
     }
     EXPECT_EQ(0u, probe.dml);
   }
-  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_resource_access_decision"));
-  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_resource_access_grant"));
+  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_suplan_acl WHERE origin=2"));
+  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_acl WHERE status=2"));
   EXPECT_EQ(0u, state().id);
-  execute("UPDATE supla_resource_access_decision SET status='REJECTED'");
+  execute("UPDATE supla_suplan_acl SET status=3,revision=revision+1");
   EXPECT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_REJECTED,
             service.ensure_stream(destination, resource, true).AccessStatus);
-  execute("UPDATE supla_resource_access_decision SET status='ACCEPTED',"
-          "open_pair_id=NULL");
-  replace(2, scalar("SELECT id FROM supla_resource_access_decision"), 1, false);
+  set_manual_entry(scalar("SELECT id FROM supla_suplan_acl WHERE origin=2"), 1,
+                   false);
   EXPECT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_GRANTED,
             service.ensure_stream(destination, resource, false).AccessStatus);
   EXPECT_EQ(0u, state().id);  // No fabricated STREAM-only peer.
@@ -4115,11 +4228,11 @@ TEST_F(SupLanCloudGrantIntegrationTest,
   EXPECT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_GRANTED,
             service.ensure_access(destination, peer).AccessStatus);
   EXPECT_GT(state().id, 0u);  // Technical demand projects existing consent.
-  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_resource_access_decision"));
+  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_suplan_acl WHERE origin=2"));
 }
 TEST_F(SupLanCloudGrantIntegrationTest,
        StreamReadsGrantsOnlyOnEnsureAndInvalidation) {
-  replace(2, 90002, 1, false);
+  set_manual_entry(90002, 1, false);
   auto now = stream_connection::time_point_t() + std::chrono::seconds(1);
   unsigned value = 0;
   std::vector<TSD_SuplaRemoteChannelState> sent;
@@ -4164,7 +4277,7 @@ TEST_F(SupLanCloudGrantIntegrationTest,
     probe.finish("adr013-stream-100-plus-idle");
   }
   EXPECT_EQ(101u, sent.size());
-  replace(2, 90002, 0);
+  set_manual_entry(90002, 0);
   stream.invalidate_access();
   stream.iterate();
   ASSERT_EQ(102u, sent.size());
@@ -4209,26 +4322,27 @@ TEST_F(SupLanCloudGrantIntegrationTest,
         EXPECT_EQ(0u, probe.calls);
         probe.finish("adr013-get-config-three");
       });
-  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_resource_access_grant"));
+  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_acl"));
   EXPECT_EQ(0u, state().id);
 }
 TEST_F(SupLanCloudGrantIntegrationTest,
-       CoreSqlAccountCannotWriteTablesOrCallBusinessReplacement) {
+       CoreSqlAccountCannotWriteBusinessOrTechnicalState) {
   Sql004Probe probe;
   probe.restricted = true;
   supla_mariadb_access_provider restricted;
   ASSERT_TRUE(restricted.connect());
   EXPECT_NE(0, restricted.query(
       "UPDATE supla_dev_channel SET func=0 WHERE user_id=2", false));
+  EXPECT_NE(0, restricted.query("DELETE FROM supla_suplan_acl WHERE user_id=2",
+                                false));
   EXPECT_NE(0, restricted.query(
-      "DELETE FROM supla_resource_access_grant WHERE user_id=2", false));
-  EXPECT_NE(0, restricted.query(
-      "CALL supla_resource_access_replace(2,1,100,'[]')", false));
+                   "UPDATE supla_suplan_peer_state SET dirty=0 WHERE user_id=2",
+                   false));
 }
 
 TEST_F(SupLanCloudGrantIntegrationTest,
        SourceOkCommitsBeforeForwardingKeyAndRevokeKeepsIndependentSides) {
-  replace(1, channel_config_origin(consumer, 1), 1);
+  set_config_entry(configuration(consumer, 1), 1);
   DeleteTransport transport;
   peer_provisioner peers(factory, &transport);
   const auto initial = state();
@@ -4255,7 +4369,7 @@ TEST_F(SupLanCloudGrantIntegrationTest,
     peers.on_destination(destination, &accepted);
     EXPECT_EQ(0u, probe.dml);
   }
-  replace(1, channel_config_origin(consumer, 1), 0);
+  set_config_entry(configuration(consumer, 1), 0);
   auto draining = state();
   {
     Sql004Probe probe;
@@ -4292,7 +4406,7 @@ TEST_F(SupLanCloudGrantIntegrationTest,
           std::to_string(SUPLA_CHANNELTYPE_RELAY) + ",func=" +
           std::to_string(SUPLA_CHANNELFNC_PUMPSWITCH) +
           " WHERE id=" + std::to_string(consumer));
-  replace(1, channel_config_origin(resource, 5), 1, true, consumer);
+  set_config_entry(configuration(resource, 5), 1, consumer);
   TDS_SuplaEnsureResourceShare request{};
   request.SourceResource = {1, resource};
   request.DestinationResource = {1, consumer};
@@ -4323,7 +4437,7 @@ TEST_F(SupLanCloudGrantIntegrationTest,
   }
   EXPECT_TRUE(same_state(unchanged, state()));
   request.DestinationResource.ResourceId = consumer;
-  replace(1, channel_config_origin(resource, 5), 0);
+  set_config_entry(configuration(resource, 5), 0);
   execute("UPDATE supla_dev_channel SET user_config=JSON_OBJECT("
           "'pumpSwitchChannelId'," + std::to_string(consumer) +
           ") WHERE id=" + std::to_string(resource));
@@ -4335,7 +4449,7 @@ TEST_F(SupLanCloudGrantIntegrationTest,
        StreamLegacyAndVirtualSourcesNeedNoPeerButRejectStaleSourceMetadata) {
   execute("UPDATE supla_iodevice SET flags=0,protocol_version=28 WHERE id=" +
           std::to_string(source));
-  replace(2, 90003, 1, false);
+  set_manual_entry(90003, 1, false);
   EXPECT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_GRANTED,
             service.ensure_stream(destination, resource, false).AccessStatus);
   EXPECT_EQ(0u, state().id);
@@ -4405,17 +4519,17 @@ TEST_F(SupLanCloudGrantIntegrationTest,
           probe.finish(item.label);
         });
   }
-  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_resource_access_grant"));
+  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_acl"));
 }
 
 TEST_F(SupLanCloudGrantIntegrationTest,
        LostIpcSourceReconnectKeepsIndependentReadThenSendsEmptyAcl) {
-  const auto config_origin = channel_config_origin(consumer, 1);
-  replace(CHANNEL_CONFIG_ORIGIN, config_origin, 1);
-  replace(USER_APPROVAL_ORIGIN, 90005, 1);
-  ASSERT_TRUE(service.provisioned(state(), 123));
+  const auto config_origin = configuration(consumer, 1);
+  set_config_entry(config_origin, 1);
+  set_manual_entry(90005, 1);
+  ASSERT_TRUE(provisioned(2, state(), 123));
   const auto initial = state();
-  replace(CHANNEL_CONFIG_ORIGIN, config_origin, 0);
+  set_config_entry(config_origin, 0);
   EXPECT_EQ(initial.revision, state().revision);
   class SourceOnlyTransport : public DeleteTransport {
    public:
@@ -4427,7 +4541,7 @@ TEST_F(SupLanCloudGrantIntegrationTest,
   for (unsigned count : {1u, 0u}) {
     if (!count) {
       peers.disconnected(source, transport.session(source));
-      replace(USER_APPROVAL_ORIGIN, 90005, 0);
+      set_manual_entry(90005, 0);
     }
     const auto desired = state();
     Sql004Probe probe;
@@ -4462,7 +4576,7 @@ TEST_F(SupLanCloudGrantIntegrationTest,
 
 TEST_F(SupLanCloudGrantIntegrationTest,
        FailedSourceCommitRollsBackAndRecoveryDerivesFreshKeyWithoutReconnect) {
-  replace(1, channel_config_origin(consumer, 1), 1);
+  set_config_entry(configuration(consumer, 1), 1);
   class RecoveryTransport : public DeleteTransport {
     void diagnostic(uint64_t, int, uint8_t code) override {
       EXPECT_EQ(SUPLA_SUPLAN_RESULT_PERSISTENCE_ERROR, code);
@@ -4476,9 +4590,10 @@ TEST_F(SupLanCloudGrantIntegrationTest,
   peer_provisioner peers(factory, &transport, [&] { return now; });
   ASSERT_TRUE(peers.reconcile(state().id));
   ASSERT_EQ(1u, transport.sources.size());
-  execute("CREATE TRIGGER suplan_fixture_fail_source BEFORE UPDATE ON "
-          "supla_suplan_peer_association FOR EACH ROW SIGNAL SQLSTATE '45000' "
-          "SET MESSAGE_TEXT='fixture source commit failure'");
+  execute(
+      "CREATE TRIGGER suplan_fixture_fail_source BEFORE UPDATE ON "
+      "supla_suplan_peer_state FOR EACH ROW SIGNAL SQLSTATE '45000' "
+      "SET MESSAGE_TEXT='fixture source commit failure'");
   TDS_SuplaSetSuplanSourceAssociationResult reply{};
   reply.PeerContext = transport.sources.back().PeerContext;
   reply.AclRevision = transport.sources.back().AclRevision;
@@ -4515,8 +4630,8 @@ TEST_F(SupLanCloudGrantIntegrationTest,
 
 TEST_F(SupLanCloudGrantIntegrationTest,
        DeletedConsumerCleanupPreservesIndependentLogicalOriginAndAclRevision) {
-  replace(1, channel_config_origin(consumer, 1), 1);
-  replace(2, 90004, 1, false);
+  set_config_entry(configuration(consumer, 1), 1);
+  set_manual_entry(90004, 1, false);
   const auto before = state();
   execute("DELETE FROM supla_dev_channel WHERE id=" + std::to_string(consumer));
   {
@@ -4527,18 +4642,19 @@ TEST_F(SupLanCloudGrantIntegrationTest,
     EXPECT_EQ(0u, probe.dml);
     EXPECT_EQ(2u, probe.calls);
   }
-  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_resource_access_grant "
-                     "WHERE origin_type=1"));
-  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_resource_access_grant "
-                     "WHERE origin_type=2 AND origin_id=90004"));
+  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_acl "
+                      "WHERE origin=1"));
+  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_suplan_acl "
+                      "WHERE origin=2 AND id=90004"));
   EXPECT_TRUE(same_state(before, state()));
   EXPECT_EQ(before.revision, state().revision);
 }
 
 TEST_F(SupLanCloudGrantIntegrationTest,
        RemovedEndpointNeedsSurvivorAckBeforeTerminalAssociationDelete) {
-  replace(1, channel_config_origin(consumer, 1), 1);
-  ASSERT_TRUE(service.provisioned(state(), 123));
+  set_config_entry(configuration(consumer, 1), 1);
+  ASSERT_TRUE(provisioned(2, state(), 123));
+  ASSERT_EQ(123u, state().root);
   execute("DELETE FROM supla_iodevice WHERE id=" + std::to_string(source));
   {
     Sql004Probe probe;
@@ -4551,6 +4667,7 @@ TEST_F(SupLanCloudGrantIntegrationTest,
     EXPECT_TRUE(draining.source_acked);
     EXPECT_FALSE(draining.destination_acked);
     EXPECT_TRUE(draining.acl.empty());
+    EXPECT_EQ(123u, draining.root);
     ASSERT_TRUE(service.cleanup_ack(draining, false));
     EXPECT_EQ(0u, state().id);
     EXPECT_EQ(0u, probe.dml);
@@ -4559,18 +4676,14 @@ TEST_F(SupLanCloudGrantIntegrationTest,
 
 TEST_F(SupLanCloudGrantIntegrationTest,
        RevokedLogicalReadCannotBecomeGrantedDuringTechnicalPeerDemand) {
-  replace(2, 90006, 1, false);
+  set_manual_entry(90006, 1, false);
   ASSERT_EQ(0u, state().id);
   unsigned revokes = 0;
   Sql004Probe probe;
   probe.restricted = true;
   probe.after_permissions = [&] {
     ++revokes;
-    execute("START TRANSACTION");
-    execute("UPDATE supla_resource_access_decision SET status='REMOVED',"
-            "open_pair_id=NULL WHERE id=90006");
-    execute("CALL supla_resource_access_replace(2,2,90006,'[]')");
-    execute("COMMIT");
+    set_manual_entry(90006, 0);
   };
   TDS_SuplaEnsureResourceAccess request{{1, resource}, 1, 1, 0};
   EXPECT_EQ(SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED,
@@ -4579,9 +4692,9 @@ TEST_F(SupLanCloudGrantIntegrationTest,
   EXPECT_EQ(0u, probe.dml);
   probe.finish("adr013-revoke-during-peer-demand");
   EXPECT_EQ(0u, state().id);
-  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_resource_access_grant"));
-  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_resource_access_decision "
-                     "WHERE status='PENDING'"));
+  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_acl"));
+  EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_acl "
+                      "WHERE origin=2 AND status=1"));
 }
 
 TEST_F(SupLanHvacWireIntegrationTest,
@@ -4591,8 +4704,7 @@ TEST_F(SupLanHvacWireIntegrationTest,
   auto peers = supla_user::find(99126, false)->get_suplan_peers();
   peer_dao repo(99126);
   // A is a persistent, per-pair failure, not a database-wide outage.
-  cloud_grant(99126, channel_config_origin(hvac, 1), source, destination,
-              resource, 1);
+  cloud_grant(99126, configuration(hvac, 1), source, destination, resource, 1);
   ASSERT_TRUE(repo.accept_identity(source, {123, {}}));
   association_t broken;
   ASSERT_TRUE(repo.find(source, destination, &broken));
@@ -4601,12 +4713,12 @@ TEST_F(SupLanHvacWireIntegrationTest,
                               SUPLA_CHANNELFNC_HVAC_THERMOSTAT);
   query("UPDATE supla_dev_channel SET user_id=99126 WHERE id=" +
         std::to_string(consumer));
-  const auto origin = channel_config_origin(consumer, 1);
+  const auto origin = configuration(consumer, 1);
   cloud_grant(99126, origin, other_source, destination, other_resource, 1);
   association_t revoked;
   ASSERT_TRUE(repo.find(other_source, destination, &revoked));
   ASSERT_LT(broken.id, revoked.id);
-  ASSERT_TRUE(service.provisioned(revoked, 456));
+  ASSERT_TRUE(provisioned(99126, revoked, 456));
   cloud_grant(99126, origin, other_source, destination, other_resource, 0);
   ASSERT_TRUE(repo.load(revoked.id, &revoked));
   ASSERT_EQ(lifecycle_t::draining, revoked.lifecycle);
@@ -4636,7 +4748,7 @@ TEST_F(SupLanHvacWireIntegrationTest,
   EXPECT_EQ(lifecycle_t::draining, revoked.lifecycle);
   EXPECT_FALSE(revoked.source_acked);
   EXPECT_FALSE(revoked.destination_acked);
-  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_resource_access_grant"));
+  EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_suplan_acl"));
 
   // Repairing A needs neither a reconnect nor a new business Grant.
   ASSERT_TRUE(repo.accept_identity(source, {123, {resource}}));
@@ -4651,12 +4763,12 @@ TEST_F(SupLanHvacWireIntegrationTest,
   ASSERT_FALSE(HasFatalFailure());
   auto peers = supla_user::find(99126, false)->get_suplan_peers();
   peer_dao trusted(99126);
-  const auto origin = channel_config_origin(hvac, 1);
-  // Fail the range read, initial load, authoritative reload, then ACK.
-  for (unsigned failure = 0; failure < 4; ++failure) {
+  const auto origin = configuration(hvac, 1);
+  // Fail the range read, state load, or revision-guarded ACK.
+  for (unsigned failure = 0; failure < 3; ++failure) {
     cloud_grant(99126, origin, source, destination, resource, 1);
     cloud_grant(99126, origin, source, destination, resource, 0);
-    const auto other_origin = channel_config_origin(hvac, 2);
+    const auto other_origin = configuration(hvac, 2);
     cloud_grant(99126, other_origin, other_source, destination,
                 other_resource, 1);
     cloud_grant(99126, other_origin, other_source, destination,
@@ -4670,14 +4782,15 @@ TEST_F(SupLanHvacWireIntegrationTest,
     {
       Sql004Probe probe;
       probe.fail_execute = [&](const std::string &sql) {
-        if (sql.find("canonical_acl FROM supla_suplan_peer_association") !=
-            std::string::npos) ++loads;
-        bool fail = !injected &&
-            ((failure == 0 &&
-              sql.find("SELECT COALESCE(MAX(association_id),0)") == 0) ||
-             (failure > 0 && failure < 3 && loads == failure &&
+        if (sql.find("canonical_acl FROM supla_suplan_peer_state") !=
+            std::string::npos)
+          ++loads;
+        bool fail =
+            !injected &&
+            ((failure == 0 && sql.find("SELECT COALESCE(MAX(id),0)") == 0) ||
+             (failure == 1 && loads == 1 &&
               sql.find("canonical_acl FROM") != std::string::npos) ||
-             (failure == 3 && sql.find("CALL supla_suplan_changed_ack(") == 0));
+             (failure == 2 && sql.find("CALL supla_suplan_changed_ack(") == 0));
         if (fail) injected = true;
         return fail;
       };
@@ -4700,14 +4813,14 @@ TEST_F(SupLanHvacWireIntegrationTest,
   register_family(SUPLA_CHANNELTYPE_HVAC, SUPLA_CHANNELFNC_HVAC_THERMOSTAT);
   ASSERT_FALSE(HasFatalFailure());
   peer_dao trusted(99126);
-  const auto origin = channel_config_origin(hvac, 1);
+  const auto origin = configuration(hvac, 1);
   for (unsigned permissions : {1u, 0u}) {
     // Trusted Cloud commit, deliberately without its IPC notification.
     cloud_grant(99126, origin, source, destination, resource, permissions);
     association_t desired;
     ASSERT_TRUE(trusted.find(source, destination, &desired));
     if (permissions) {
-      ASSERT_TRUE(service.provisioned(desired, 123));
+      ASSERT_TRUE(provisioned(99126, desired, 123));
     }
     ASSERT_TRUE(trusted.load(desired.id, &desired));
     EXPECT_EQ(permissions ? lifecycle_t::active : lifecycle_t::draining,
@@ -5888,7 +6001,7 @@ TEST_F(SupLanCloudGrantIntegrationTest,
   int original_destination = destination;
   for (int i = 0; i < 12; ++i) {
     destination = 710000 + i;
-    replace(USER_APPROVAL_ORIGIN, 810000 + i, 1);
+    set_manual_entry(810000 + i, 1);
   }
   destination = original_destination;
   unsigned repositories = 0;

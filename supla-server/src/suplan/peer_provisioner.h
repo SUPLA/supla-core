@@ -103,7 +103,7 @@ class peer_provisioner {
   void send_destination(flow_t *flow, const unsigned char *key);
   void result(flow_t *flow, bool source, uint8_t result);
   bool reconcile_locked(uint64_t id, bool meaningful_event,
-                        repository *repo = nullptr);
+                        repository *repo = nullptr, bool *handed_off = nullptr);
   void finish_cleanup(const association_t &sent, bool source,
                       const std::shared_ptr<flow_t> &flow);
 
@@ -117,6 +117,7 @@ class peer_provisioner {
   bool accepted(int device, const identity_t &identity);
   void reconnect(int device);
   bool reconcile(uint64_t id, bool meaningful_event = false);
+  bool reconcile_dirty(repository *repo, uint64_t id, uint64_t revision);
   void on_source(int device, TDS_SuplaSetSuplanSourceAssociationResult *result,
                  uint64_t session = 0);
   void on_destination(

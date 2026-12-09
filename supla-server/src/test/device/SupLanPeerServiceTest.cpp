@@ -91,8 +91,19 @@ class MemoryRepo : public repository {
     return true;
   }
 
-  bool save(const association_t &a) override {
+  bool acknowledge(const association_t &current, uint32_t root,
+                   peer_ack_t ack) override {
     if (store->fail_save) return false;
+    auto a = current;
+    if (ack == peer_ack_t::provisioned_source) {
+      a.root = root;
+      a.provisioned_generation = a.generation;
+    } else {
+      (ack == peer_ack_t::empty_source ? a.source_acked : a.destination_acked) =
+          true;
+      if (a.source_acked && a.destination_acked)
+        a.lifecycle = lifecycle_t::dormant;
+    }
     if (store->additional.count(a.id)) store->additional[a.id] = a;
     if (store->a.id == a.id) store->a = a;
     if ((a.source_removed || a.destination_removed) &&
@@ -186,6 +197,16 @@ class MemoryRepo : public repository {
   bool device(int, device_info_t *out) override {
     *out = store->device_info;
     return true;
+  }
+  bool endpoint(uint8_t type, uint32_t resource,
+                endpoint_info_t *out) override {
+    *out = {};
+    if (!owner(type, resource, &out->id)) return false;
+    if (!out->id) return true;
+    return (type != SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL ||
+            channel(resource, &out->channel)) &&
+           device(out->id, &out->device) &&
+           identity(out->id, &out->identity);
   }
   bool device_exists(int d) override { return d > 0 && d <= 5000; }
   bool check_acl_ownership(int source, int destination, const acl_t &acl,
@@ -967,7 +988,13 @@ TEST_F(SupLanPeerTest, KeyRequiredCannotReplayConflictedSourceSnapshot) {
 TEST_F(SupLanPeerTest, ProvisionedBookkeepingCannotRepairRevisionConflict) {
   add();
   source_ok(-1, SUPLA_SUPLAN_RESULT_REVISION_CONFLICT);
-  ASSERT_TRUE(peers.grants()->provisioned(store.a, store.identity.root));
+  MemoryRepo previous(&store);
+  association_t pair;
+  ASSERT_TRUE(previous.begin(store.a.id, &pair));
+  ASSERT_TRUE(previous.acknowledge(pair, store.identity.root,
+                                   peer_ack_t::provisioned_source));
+  ASSERT_TRUE(previous.commit());
+  peers.reconcile(pair.id);
   advance(600);
   peers.reconnect(1);
   EXPECT_EQ(1u, transport.sources.size());
