@@ -5,31 +5,6 @@
 #include <algorithm>
 #include <string>
 #include <vector>
-// Validity predicates shared by the read-only PEER, STREAM and binding
-// checks. Cloud SQL owns canonical projection and writes to these entries.
-static constexpr char accepted_entries[] =
-    " FROM supla_suplan_acl a "
-    "LEFT JOIN supla_dev_channel cfg ON cfg.id=a.configuration_channel_id "
-    "AND cfg.user_id=a.user_id "
-    "LEFT JOIN supla_dev_channel b ON b.id=a.binding_target_channel_id "
-    "AND b.user_id=a.user_id AND b.iodevice_id=a.destination_device_id "
-    "WHERE a.user_id=c.user_id AND a.source_channel_id=c.id "
-    "AND a.source_device_id=c.iodevice_id AND a.source_type=c.type "
-    "AND a.source_function=c.func AND c.func<>0 AND a.status=2 "
-    "AND a.permissions BETWEEN 1 AND 7 "
-    "AND ((a.origin=2 AND a.configuration_channel_id IS NULL "
-    "AND a.configuration_key IS NULL AND a.binding_target_channel_id IS NULL) "
-    "OR (a.origin=1 AND a.permissions=1 AND a.configuration_key IS NOT NULL "
-    "AND ((a.binding_target_channel_id IS NULL "
-    "AND cfg.iodevice_id=a.destination_device_id) "
-    "OR (a.binding_target_channel_id IS NOT NULL AND cfg.id=c.id "
-    "AND b.type=2900 AND ((a.configuration_key='pumpSwitchChannelId' "
-    "AND b.func=960) OR (a.configuration_key='heatOrColdSourceSwitchChannelId' "
-    "AND b.func=970)))))) "
-    "AND ((a.permissions & 4)=0 OR (c.type=11000 AND c.func=700 AND "
-    "CASE WHEN JSON_VALID(c.properties) THEN COALESCE(JSON_LENGTH("
-    "JSON_EXTRACT(c.properties,'$.actionTriggerCapabilities')),0)>0 "
-    "ELSE FALSE END)) ";
 
 namespace supla_suplan {
 using std::to_string;
@@ -439,14 +414,12 @@ bool peer_dao::binding_granted(int source, int destination, uint32_t resource,
                                uint32_t target, bool *out) {
   *out = false;
   std::vector<std::vector<uint64_t>> rows;
-  if (!select(std::string("SELECT EXISTS(SELECT 1") + accepted_entries +
-                  "AND a.origin=1 AND a.destination_device_id=" +
-                  to_string(destination) +
-                  " AND a.binding_target_channel_id=" + to_string(target) +
-                  ") FROM supla_dev_channel c "
-                  "WHERE c.user_id=" +
-                  to_string(user) + " AND c.iodevice_id=" + to_string(source) +
-                  " AND c.id=" + to_string(resource),
+  if (!select("SELECT EXISTS(SELECT 1 FROM supla_v_suplan_valid_acl WHERE " +
+                  scope() + " AND source_device_id=" + to_string(source) +
+                  " AND destination_device_id=" + to_string(destination) +
+                  " AND source_channel_id=" + to_string(resource) +
+                  " AND binding_target_channel_id=" + to_string(target) +
+                  " AND origin=1)",
               &rows, 1)) {
     return false;
   }
@@ -467,18 +440,18 @@ bool peer_dao::stream_access(int destination, uint32_t resource,
   *ready = false;
   std::vector<std::vector<uint64_t>> rows;
   if (!select(
-          std::string("SELECT c.iodevice_id,c.type,c.func,(SELECT "
-                      "BIT_OR(a.permissions)") +
-              accepted_entries +
-              "AND a.destination_device_id=d.id),"
-              "d.protocol_version,d.flags,d.is_virtual,"
-              "COALESCE(d.suplan_root_epoch,0),COALESCE(c.flist,0),"
-              "COALESCE(c.alt_icon,0),c.sub_device_id,"
-              "COALESCE(MOD(OCTET_LENGTH(d.suplan_accepted_channels),4)=0,0) "
-              "FROM supla_dev_channel c "
-              "JOIN supla_iodevice s ON s.id=c.iodevice_id "
-              "AND s.user_id=c.user_id "
-              "JOIN supla_iodevice d ON d.id=" +
+          "SELECT c.iodevice_id,c.type,c.func,"
+          "(SELECT BIT_OR(a.permissions) FROM supla_v_suplan_valid_acl a "
+          "WHERE a.user_id=c.user_id AND a.source_channel_id=c.id "
+          "AND a.destination_device_id=d.id),"
+          "d.protocol_version,d.flags,d.is_virtual,"
+          "COALESCE(d.suplan_root_epoch,0),COALESCE(c.flist,0),"
+          "COALESCE(c.alt_icon,0),c.sub_device_id,"
+          "COALESCE(MOD(OCTET_LENGTH(d.suplan_accepted_channels),4)=0,0) "
+          "FROM supla_dev_channel c "
+          "JOIN supla_iodevice s ON s.id=c.iodevice_id "
+          "AND s.user_id=c.user_id "
+          "JOIN supla_iodevice d ON d.id=" +
               to_string(destination) +
               " AND d.user_id=c.user_id WHERE c.user_id=" + to_string(user) +
               " AND c.id=" + to_string(resource),
@@ -511,12 +484,14 @@ bool peer_dao::permissions(int destination, uint8_t type, uint32_t resource,
   if (type != SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL) return true;
   std::vector<std::vector<uint64_t>> rows;
   if (!select(
-          std::string("SELECT (SELECT BIT_OR(a.permissions)") +
-              accepted_entries +
-              "AND a.destination_device_id=d.id) FROM supla_dev_channel c "
-              "JOIN supla_iodevice s ON s.id=c.iodevice_id "
-              "AND s.user_id=c.user_id "
-              "JOIN supla_iodevice d ON d.id=" +
+          "SELECT (SELECT BIT_OR(a.permissions) "
+          "FROM supla_v_suplan_valid_acl a "
+          "WHERE a.user_id=c.user_id AND a.source_channel_id=c.id "
+          "AND a.destination_device_id=d.id) "
+          "FROM supla_dev_channel c "
+          "JOIN supla_iodevice s ON s.id=c.iodevice_id "
+          "AND s.user_id=c.user_id "
+          "JOIN supla_iodevice d ON d.id=" +
               to_string(destination) +
               " AND d.user_id=c.user_id WHERE c.user_id=" + to_string(user) +
               " AND c.id=" + to_string(resource) + " AND s.id<>d.id" +

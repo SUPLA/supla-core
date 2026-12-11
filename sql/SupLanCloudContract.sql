@@ -1,5 +1,5 @@
--- Test-only snapshot from supla-cloud 543ba4a80c4f0f70a94fb013db0aee7852b94e20.
--- Schema: Version20261207154421.php. Routines: migrations/mariadb/procedures/.
+-- Test-only snapshot from supla-cloud 64e2aa1f3003c1c048d24ba061b197d76a696d7f.
+-- Schema: Version20261207154421.php. SQL objects: migrations/mariadb/{procedures,views}/.
 -- Load after the standard Core test database. Use Cloud migrations for deployments.
 
 CREATE TABLE supla_suplan_acl (id INT AUTO_INCREMENT NOT NULL, user_id INT NOT NULL, source_device_id INT NOT NULL, source_channel_id INT NOT NULL, destination_device_id INT NOT NULL, configuration_channel_id INT DEFAULT NULL, binding_target_channel_id INT DEFAULT NULL, origin TINYINT UNSIGNED NOT NULL COMMENT '(DC2Type:tinyint)', configuration_key VARCHAR(64) DEFAULT NULL, permissions TINYINT UNSIGNED NOT NULL COMMENT '(DC2Type:tinyint)', status TINYINT UNSIGNED NOT NULL COMMENT '(DC2Type:tinyint)', peer_requested TINYINT(1) DEFAULT NULL, source_type INT NOT NULL, source_function INT NOT NULL, revision INT UNSIGNED DEFAULT 1 NOT NULL, created_at DATETIME NOT NULL COMMENT '(DC2Type:utcdatetime)', decided_at DATETIME DEFAULT NULL COMMENT '(DC2Type:utcdatetime)', open_request TINYINT(1) DEFAULT NULL, INDEX IDX_7B5040DBA76ED395 (user_id), INDEX IDX_7B5040DBFC3A541A (source_device_id), INDEX IDX_7B5040DBE41D08E (source_channel_id), INDEX IDX_7B5040DBC524772E (destination_device_id), INDEX IDX_7B5040DB8EC62DFA (configuration_channel_id), INDEX IDX_7B5040DB284CEE0B (binding_target_channel_id), INDEX suplan_acl_destination (user_id, destination_device_id, status, id), INDEX suplan_acl_resource (user_id, source_channel_id, status), INDEX suplan_acl_source (user_id, source_device_id, destination_device_id), UNIQUE INDEX suplan_acl_configuration (configuration_channel_id, configuration_key), UNIQUE INDEX suplan_acl_open_request (user_id, destination_device_id, source_channel_id, open_request), PRIMARY KEY(id)) DEFAULT CHARACTER SET utf8 COLLATE `utf8_unicode_ci` ENGINE = InnoDB;
@@ -12,6 +12,32 @@ ALTER TABLE supla_suplan_acl ADD CONSTRAINT FK_7B5040DB8EC62DFA FOREIGN KEY (con
 ALTER TABLE supla_suplan_acl ADD CONSTRAINT FK_7B5040DB284CEE0B FOREIGN KEY (binding_target_channel_id) REFERENCES supla_dev_channel (id) ON DELETE CASCADE;
 ALTER TABLE supla_suplan_peer_state ADD CONSTRAINT FK_F87ABC4AA76ED395 FOREIGN KEY (user_id) REFERENCES supla_user (id) ON DELETE CASCADE;
 ALTER TABLE supla_iodevice ADD suplan_root_epoch INT UNSIGNED DEFAULT NULL, ADD suplan_accepted_channels VARBINARY(512) DEFAULT NULL;
+
+-- One row per valid accepted contribution. Transport eligibility is checked by the caller.
+-- Core consumers should receive SELECT only, never DML privileges on this view.
+CREATE OR REPLACE ALGORITHM = MERGE SQL SECURITY DEFINER VIEW `supla_v_suplan_valid_acl` AS
+SELECT a.id, a.user_id, a.source_device_id, a.destination_device_id, a.source_channel_id,
+       a.permissions, a.origin, a.configuration_channel_id, a.configuration_key, a.binding_target_channel_id
+FROM supla_suplan_acl a
+JOIN supla_dev_channel c ON c.id = a.source_channel_id AND c.user_id = a.user_id
+    AND c.iodevice_id = a.source_device_id AND c.type = a.source_type
+    AND c.func = a.source_function AND c.func <> 0
+JOIN supla_iodevice s ON s.id = a.source_device_id AND s.user_id = a.user_id
+JOIN supla_iodevice d ON d.id = a.destination_device_id AND d.user_id = a.user_id
+LEFT JOIN supla_dev_channel b ON b.id = a.binding_target_channel_id
+    AND b.user_id = a.user_id AND b.iodevice_id = a.destination_device_id
+LEFT JOIN supla_dev_channel cfg ON cfg.id = a.configuration_channel_id AND cfg.user_id = a.user_id
+WHERE a.status = 2 AND a.permissions BETWEEN 1 AND 7
+    AND ((a.origin = 2 AND a.configuration_channel_id IS NULL AND a.configuration_key IS NULL
+            AND a.binding_target_channel_id IS NULL)
+        OR (a.origin = 1 AND a.permissions = 1 AND a.configuration_key IS NOT NULL
+            AND ((a.binding_target_channel_id IS NULL AND cfg.iodevice_id = a.destination_device_id)
+              OR (a.binding_target_channel_id IS NOT NULL AND cfg.id = a.source_channel_id))))
+    AND (a.binding_target_channel_id IS NULL OR
+        (b.type = 2900 AND ((a.configuration_key = 'pumpSwitchChannelId' AND b.func = 960)
+            OR (a.configuration_key = 'heatOrColdSourceSwitchChannelId' AND b.func = 970))))
+    AND ((a.permissions & 4) = 0 OR (c.type = 11000 AND c.func = 700
+        AND COALESCE(JSON_LENGTH(JSON_EXTRACT(c.properties, '$.actionTriggerCapabilities')), 0) > 0));
 
 DELIMITER $$
 DROP PROCEDURE IF EXISTS `supla_resource_access_pending`$$
@@ -381,7 +407,7 @@ proc: BEGIN
     DECLARE v_offset INT;
     DECLARE v_member BOOLEAN;
     DECLARE v_channels VARBINARY(512);
-    DECLARE v_root BIGINT UNSIGNED DEFAULT 0;
+    DECLARE v_root BIGINT UNSIGNED DEFAULT NULL;
     DECLARE v_acl VARBINARY(534) DEFAULT X'';
     DECLARE v_old VARBINARY(534);
     DECLARE v_lifecycle INT;
@@ -390,31 +416,15 @@ proc: BEGIN
     DECLARE v_provisioned BIGINT UNSIGNED;
     DECLARE entries CURSOR FOR
         SELECT a.source_channel_id, a.permissions
-        FROM supla_suplan_acl a
-        JOIN supla_dev_channel c ON c.id = a.source_channel_id AND c.user_id = a.user_id
-            AND c.iodevice_id = a.source_device_id AND c.type = a.source_type
-            AND c.func = a.source_function AND c.func <> 0 AND c.is_virtual = 0
+        FROM supla_v_suplan_valid_acl a
+        JOIN supla_dev_channel c ON c.id = a.source_channel_id AND c.is_virtual = 0
         JOIN supla_iodevice s ON s.id = a.source_device_id AND s.user_id = a.user_id
             AND s.is_virtual = 0 AND (s.flags & 524288) <> 0
         JOIN supla_iodevice d ON d.id = a.destination_device_id AND d.user_id = a.user_id
             AND d.is_virtual = 0 AND (d.flags & 524288) <> 0
-        LEFT JOIN supla_dev_channel b ON b.id = a.binding_target_channel_id
-            AND b.user_id = a.user_id AND b.iodevice_id = a.destination_device_id
-        LEFT JOIN supla_dev_channel cfg ON cfg.id = a.configuration_channel_id AND cfg.user_id = a.user_id
         WHERE a.user_id = p_user AND a.source_device_id = p_source
-            AND a.destination_device_id = p_destination AND a.status = 2
-            AND a.permissions BETWEEN 1 AND 7
-            AND ((a.origin = 2 AND a.configuration_channel_id IS NULL AND a.configuration_key IS NULL
-                    AND a.binding_target_channel_id IS NULL)
-                OR (a.origin = 1 AND a.permissions = 1 AND a.configuration_key IS NOT NULL
-                    AND ((a.binding_target_channel_id IS NULL AND cfg.iodevice_id = a.destination_device_id)
-                      OR (a.binding_target_channel_id IS NOT NULL AND cfg.id = a.source_channel_id))))
+            AND a.destination_device_id = p_destination
             AND v_source_removed = 0 AND v_destination_removed = 0
-            AND (a.binding_target_channel_id IS NULL OR
-                (b.type = 2900 AND ((a.configuration_key = 'pumpSwitchChannelId' AND b.func = 960)
-                    OR (a.configuration_key = 'heatOrColdSourceSwitchChannelId' AND b.func = 970))))
-            AND ((a.permissions & 4) = 0 OR (c.type = 11000 AND c.func = 700
-                AND COALESCE(JSON_LENGTH(JSON_EXTRACT(c.properties, '$.actionTriggerCapabilities')), 0) > 0))
         ORDER BY a.source_channel_id, a.id FOR UPDATE;
     DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = TRUE;
 
@@ -499,7 +509,7 @@ proc: BEGIN
     UPDATE supla_suplan_peer_state SET lifecycle = v_lifecycle, peer_generation = v_generation,
         acl_revision = v_revision, canonical_acl = v_acl, dirty = 1, change_revision = change_revision + 1,
         source_empty_acked = 0, destination_empty_acked = 0,
-        provisioned_root_epoch = IF(OCTET_LENGTH(v_acl) = 0 AND v_root IS NOT NULL, v_root, provisioned_root_epoch)
+        provisioned_root_epoch = IF(OCTET_LENGTH(v_acl) = 0 AND v_root BETWEEN 1 AND 4294967294, v_root, provisioned_root_epoch)
         WHERE id = v_id;
 END$$
 
@@ -544,16 +554,10 @@ BEGIN
     IF @@in_transaction = 0 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'SupLAN requires caller transaction'; END IF;
     SELECT id INTO v_lock FROM supla_user WHERE id = p_user FOR UPDATE;
     IF v_lock IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Unknown SupLAN account'; END IF;
-    SELECT a.id INTO v_entry FROM supla_suplan_acl a
-        JOIN supla_dev_channel b ON b.id = a.binding_target_channel_id AND b.user_id = a.user_id
-            AND b.iodevice_id = a.destination_device_id AND b.type = 2900
-        JOIN supla_dev_channel c ON c.id = a.source_channel_id AND c.user_id = a.user_id
-            AND c.iodevice_id = a.source_device_id AND c.type = a.source_type AND c.func = a.source_function
+    SELECT a.id INTO v_entry FROM supla_v_suplan_valid_acl a
         WHERE a.user_id = p_user AND a.destination_device_id = p_destination AND a.source_channel_id = p_source_channel
-          AND a.origin = 1 AND a.status = 2 AND a.permissions = 1 AND a.configuration_channel_id = a.source_channel_id
+          AND a.origin = 1
           AND a.binding_target_channel_id = p_target_channel
-          AND ((a.configuration_key = 'pumpSwitchChannelId' AND b.func = 960)
-            OR (a.configuration_key = 'heatOrColdSourceSwitchChannelId' AND b.func = 970))
         LIMIT 1 FOR UPDATE;
     IF v_entry IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'No exact SupLAN binding'; END IF;
     CALL supla_suplan_peer_demand(p_user, p_destination, p_source_channel);
