@@ -129,7 +129,6 @@ class repository {
   virtual bool find(int source, int destination, association_t *a) = 0;
 };
 
-bool stream_read_supported(const channel_info_t &channel);
 bool valid_permissions(uint8_t p);
 uint8_t normalize(uint8_t p);
 // Effective CONTROL covers READ; only still-missing canonical rights can

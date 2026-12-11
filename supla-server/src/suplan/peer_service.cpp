@@ -136,68 +136,6 @@ static bool manual_permissions_supported(const channel_info_t &c, uint8_t p) {
   }
   return false;
 }
-bool stream_read_supported(const channel_info_t &channel) {
-  if (!channel.type || !channel.function ||
-      channel.type == SUPLA_CHANNELTYPE_ACTIONTRIGGER ||
-      channel.function == SUPLA_CHANNELFNC_ACTIONTRIGGER) return false;
-  auto c = channel;
-  // Local compatibility families remain readable over SRPC only. This does
-  // not restore deprecated HVAC reference or SUPLAN_PEER eligibility.
-  switch (c.type) {
-    case SUPLA_CHANNELTYPE_THERMOMETERDS18B20:
-      return c.function == SUPLA_CHANNELFNC_THERMOMETER;
-    case SUPLA_CHANNELTYPE_RELAYHFD4:
-      return c.function == SUPLA_CHANNELFNC_CONTROLLINGTHEGATEWAYLOCK ||
-             c.function == SUPLA_CHANNELFNC_CONTROLLINGTHEGATE ||
-             c.function == SUPLA_CHANNELFNC_CONTROLLINGTHEGARAGEDOOR ||
-             c.function == SUPLA_CHANNELFNC_CONTROLLINGTHEDOORLOCK;
-    case SUPLA_CHANNELTYPE_RELAYG5LA1A:
-      if (c.function != SUPLA_CHANNELFNC_POWERSWITCH &&
-          c.function != SUPLA_CHANNELFNC_LIGHTSWITCH &&
-          c.function != SUPLA_CHANNELFNC_STAIRCASETIMER)
-        return stream_read_supported(
-            channel_info_t{c.device, SUPLA_CHANNELTYPE_RELAYHFD4, c.function});
-      return true;
-    case SUPLA_CHANNELTYPE_2XRELAYG5LA1A:
-      c.type = SUPLA_CHANNELTYPE_RELAY;
-      break;
-    case SUPLA_CHANNELTYPE_SENSORNC: c.type = SUPLA_CHANNELTYPE_BINARYSENSOR;
-      break;
-    case SUPLA_CHANNELTYPE_DHT11:
-    case SUPLA_CHANNELTYPE_DHT21:
-    case SUPLA_CHANNELTYPE_DHT22:
-    case SUPLA_CHANNELTYPE_AM2301:
-    case SUPLA_CHANNELTYPE_AM2302:
-      return c.function == SUPLA_CHANNELFNC_HUMIDITYANDTEMPERATURE;
-    case SUPLA_CHANNELTYPE_DISTANCESENSOR:
-      return c.function == SUPLA_CHANNELFNC_DEPTHSENSOR ||
-             c.function == SUPLA_CHANNELFNC_DISTANCESENSOR;
-    case SUPLA_CHANNELTYPE_WINDSENSOR:
-      return c.function == SUPLA_CHANNELFNC_WINDSENSOR;
-    case SUPLA_CHANNELTYPE_PRESSURESENSOR:
-      return c.function == SUPLA_CHANNELFNC_PRESSURESENSOR;
-    case SUPLA_CHANNELTYPE_RAINSENSOR:
-      return c.function == SUPLA_CHANNELFNC_RAINSENSOR;
-    case SUPLA_CHANNELTYPE_WEIGHTSENSOR:
-      return c.function == SUPLA_CHANNELFNC_WEIGHTSENSOR;
-    case SUPLA_CHANNELTYPE_WEATHER_STATION:
-      return c.function == SUPLA_CHANNELFNC_WEATHER_STATION;
-    case SUPLA_CHANNELTYPE_THERMOSTAT:
-      return c.function ==
-             400;  // Historical thermostat function, no v29 macro.
-    case SUPLA_CHANNELTYPE_THERMOSTAT_HEATPOL_HOMEPLUS:
-      return c.function == SUPLA_CHANNELFNC_THERMOSTAT_HEATPOL_HOMEPLUS;
-    case SUPLA_CHANNELTYPE_DIGIGLASS:
-      return c.function == SUPLA_CHANNELFNC_DIGIGLASS_VERTICAL ||
-             c.function == SUPLA_CHANNELFNC_DIGIGLASS_HORIZONTAL;
-    case SUPLA_CHANNELTYPE_HVAC:
-      if (c.function == SUPLA_CHANNELFNC_HVAC_DRYER ||
-          c.function == SUPLA_CHANNELFNC_HVAC_FAN) return true;
-      break;
-  }
-  return manual_permissions_supported(c, SUPLA_SUPLAN_PERMISSION_READ);
-}
-
 static bool active_binary_source(const channel_info_t &info) {
   if (info.type != SUPLA_CHANNELTYPE_BINARYSENSOR) return false;
   switch (info.function) {
@@ -548,7 +486,7 @@ TSD_SuplaEnsureResourceAccessResult peer_service::ensure_stream(
     }
     return result;
   }
-  if (!stream_read_supported(channel)) {
+  if (channel.function == SUPLA_CHANNELFNC_NONE) {
     result.Result = SUPLA_SUPLAN_RESULT_UNSUPPORTED;
     return result;
   }

@@ -3199,6 +3199,37 @@ TEST_F(SupLanPeerDaoIntegrationTest,
   EXPECT_EQ(SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED, stream_ensure().Result);
   EXPECT_EQ(0u, state().id);
 }
+TEST_F(SupLanPeerDaoIntegrationTest, StreamReadAllowsAnyConfiguredChannel) {
+  stream_schema();
+  for (const auto &channel : {
+           channel_info_t{source, SUPLA_CHANNELTYPE_ACTIONTRIGGER,
+                          SUPLA_CHANNELFNC_ACTIONTRIGGER},
+           channel_info_t{source, 123456, 123456},
+       }) {
+    std::string out;
+    sqlQuery(("UPDATE supla_dev_channel SET type=" +
+              std::to_string(channel.type) +
+              ",func=" + std::to_string(channel.function) +
+              " WHERE id=" + std::to_string(resource)).c_str(), &out);
+    EXPECT_EQ(SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED, stream_ensure().Result);
+    ASSERT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_PENDING_APPROVAL,
+              stream_ensure(true).AccessStatus);
+    const auto pending = decisions();
+    ASSERT_EQ(1u, pending.size());
+    EXPECT_EQ(SUPLA_SUPLAN_PERMISSION_READ, pending.front().permissions);
+    EXPECT_FALSE(pending.front().peer_requested);
+    ASSERT_EQ(1, commit_cloud_decision(pending.front(), "ACCEPTED"));
+    EXPECT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_GRANTED, stream_ensure().AccessStatus);
+    EXPECT_EQ(0u, state().id);
+    ASSERT_EQ(1, commit_cloud_decision(decisions().front(), "REMOVED"));
+  }
+  std::string out;
+  sqlQuery(("UPDATE supla_dev_channel SET func=0 WHERE id=" +
+            std::to_string(resource)).c_str(), &out);
+  EXPECT_EQ(SUPLA_SUPLAN_RESULT_UNSUPPORTED, stream_ensure(true).Result);
+  EXPECT_TRUE(decisions().empty());
+}
+
 TEST_F(SupLanPeerDaoIntegrationTest, M7VirtualKeepsRealOwnerNoIdentityOrPeer) {
   stream_schema();
   std::string out;
