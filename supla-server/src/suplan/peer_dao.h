@@ -35,7 +35,7 @@ class peer_dao : public repository {
   bool identity(int device, identity_t *out) override;
   bool accept_identity(int device, const identity_t &identity) override;
   bool owner(uint8_t type, uint32_t resource, int *device) override;
-  bool reference(uint32_t channel, uint8_t field, uint32_t *out) override;
+  bool get_master_thermostat(uint32_t channel, uint32_t *out);
   bool channel(uint32_t id, channel_info_t *out) override;
   bool device(int id, device_info_t *out) override;
   bool endpoint(uint8_t type, uint32_t resource,

@@ -471,7 +471,7 @@ int supla_abstract_common_channel_properties::set_user_config(
             uint32_t master = 0;
             bool slaves = false;
             return info.type == SUPLA_CHANNELTYPE_HVAC && info.function != 0 &&
-                   repository.reference(id, 4, &master) && !master &&
+                   repository.get_master_thermostat(id, &master) && !master &&
                    repository.has_master_dependents(consumer, &slaves) &&
                    !slaves;
           }

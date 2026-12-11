@@ -54,9 +54,8 @@ uint8_t missing_permissions(uint8_t requested, uint8_t effective) {
     effective |= SUPLA_SUPLAN_PERMISSION_READ;
   return normalize(requested) & ~effective;
 }
-static bool active_binary_source(const channel_info_t &info);
 static bool manual_permissions_supported(const channel_info_t &c, uint8_t p) {
-  if (!c.type || !c.function || !valid_permissions(p))
+  if (!c.type || c.function == SUPLA_CHANNELFNC_NONE || !valid_permissions(p))
     return false;
   if (c.type == SUPLA_CHANNELTYPE_ACTIONTRIGGER ||
       c.function == SUPLA_CHANNELFNC_ACTIONTRIGGER)
@@ -64,36 +63,7 @@ static bool manual_permissions_supported(const channel_info_t &c, uint8_t p) {
            c.function == SUPLA_CHANNELFNC_ACTIONTRIGGER &&
            c.action_capabilities && p == SUPLA_SUPLAN_PERMISSION_ACTION;
   if (p & SUPLA_SUPLAN_PERMISSION_ACTION) return false;
-  if (!(p & SUPLA_SUPLAN_PERMISSION_CONTROL)) {
-    switch (c.type) {
-      case SUPLA_CHANNELTYPE_BINARYSENSOR: return active_binary_source(c);
-      case SUPLA_CHANNELTYPE_THERMOMETER:
-        return c.function == SUPLA_CHANNELFNC_THERMOMETER;
-      case SUPLA_CHANNELTYPE_HUMIDITYSENSOR:
-        return c.function == SUPLA_CHANNELFNC_HUMIDITY;
-      case SUPLA_CHANNELTYPE_HUMIDITYANDTEMPSENSOR:
-        return c.function == SUPLA_CHANNELFNC_HUMIDITYANDTEMPERATURE;
-      case SUPLA_CHANNELTYPE_GENERAL_PURPOSE_MEASUREMENT:
-        return c.function == SUPLA_CHANNELFNC_GENERAL_PURPOSE_MEASUREMENT;
-      case SUPLA_CHANNELTYPE_GENERAL_PURPOSE_METER:
-        return c.function == SUPLA_CHANNELFNC_GENERAL_PURPOSE_METER;
-      case SUPLA_CHANNELTYPE_ELECTRICITY_METER:
-        return c.function == SUPLA_CHANNELFNC_ELECTRICITY_METER;
-      case SUPLA_CHANNELTYPE_IMPULSE_COUNTER:
-        return c.function == SUPLA_CHANNELFNC_IC_ELECTRICITY_METER ||
-               c.function == SUPLA_CHANNELFNC_IC_GAS_METER ||
-               c.function == SUPLA_CHANNELFNC_IC_WATER_METER ||
-               c.function == SUPLA_CHANNELFNC_IC_HEAT_METER ||
-               c.function == SUPLA_CHANNELFNC_IC_EVENTS ||
-               c.function == SUPLA_CHANNELFNC_IC_SECONDS;
-      case SUPLA_CHANNELTYPE_CONTAINER:
-        return c.function == SUPLA_CHANNELFNC_CONTAINER ||
-               c.function == SUPLA_CHANNELFNC_SEPTIC_TANK ||
-               c.function == SUPLA_CHANNELFNC_WATER_TANK;
-      default:
-        return manual_permissions_supported(c, SUPLA_SUPLAN_PERMISSION_CONTROL);
-    }
-  }
+  if (p == SUPLA_SUPLAN_PERMISSION_READ) return true;
   switch (c.type) {
     case SUPLA_CHANNELTYPE_RELAY:
       switch (c.function) {
@@ -135,29 +105,6 @@ static bool manual_permissions_supported(const channel_info_t &c, uint8_t p) {
              c.function == SUPLA_CHANNELFNC_DIMMER_CCT_AND_RGB;
   }
   return false;
-}
-static bool active_binary_source(const channel_info_t &info) {
-  if (info.type != SUPLA_CHANNELTYPE_BINARYSENSOR) return false;
-  switch (info.function) {
-    case SUPLA_CHANNELFNC_OPENINGSENSOR_GATEWAY:
-    case SUPLA_CHANNELFNC_OPENINGSENSOR_GATE:
-    case SUPLA_CHANNELFNC_OPENINGSENSOR_GARAGEDOOR:
-    case SUPLA_CHANNELFNC_OPENINGSENSOR_DOOR:
-    case SUPLA_CHANNELFNC_NOLIQUIDSENSOR:
-    case SUPLA_CHANNELFNC_OPENINGSENSOR_ROLLERSHUTTER:
-    case SUPLA_CHANNELFNC_OPENINGSENSOR_ROOFWINDOW:
-    case SUPLA_CHANNELFNC_OPENINGSENSOR_WINDOW:
-    case SUPLA_CHANNELFNC_HOTELCARDSENSOR:
-    case SUPLA_CHANNELFNC_ALARMARMAMENTSENSOR:
-    case SUPLA_CHANNELFNC_MAILSENSOR:
-    case SUPLA_CHANNELFNC_CONTAINER_LEVEL_SENSOR:
-    case SUPLA_CHANNELFNC_FLOOD_SENSOR:
-    case SUPLA_CHANNELFNC_MOTION_SENSOR:
-    case SUPLA_CHANNELFNC_BINARY_SENSOR:
-      return true;
-    default:
-      return false;
-  }
 }
 
 bool canonicalize(const acl_t &input, acl_t *acl) {

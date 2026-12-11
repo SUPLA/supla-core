@@ -111,10 +111,6 @@ class repository {
   virtual bool observe_root(uint64_t id);
   virtual bool ack_changed(uint64_t id, uint64_t revision) { return false; }
   // Local-only protected merge validation, never a permission source.
-  virtual bool reference(uint32_t channel, uint8_t field, uint32_t *out) {
-    *out = 0;
-    return true;
-  }
   virtual bool has_master_dependents(uint32_t channel, bool *out) {
     *out = false;
     return true;

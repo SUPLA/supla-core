@@ -3111,6 +3111,37 @@ TEST_F(SupLanPeerDaoIntegrationTest,
   EXPECT_EQ(fixture_approval_status::accepted, decisions().front().status);
 }
 
+TEST_F(SupLanPeerDaoIntegrationTest, PeerReadAllowsAnUnknownChannelType) {
+  manual_schema();
+  std::string out;
+  sqlQuery(("UPDATE supla_dev_channel SET type=123456,func=123456 WHERE id=" +
+            std::to_string(resource)).c_str(), &out);
+
+  EXPECT_EQ(SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED,
+            manual_ensure(SUPLA_SUPLAN_PERMISSION_READ, 0).Result);
+  EXPECT_EQ(SUPLA_SUPLAN_RESULT_UNSUPPORTED,
+            manual_ensure(SUPLA_SUPLAN_PERMISSION_CONTROL).Result);
+  EXPECT_TRUE(decisions().empty());
+
+  ASSERT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_PENDING_APPROVAL,
+            manual_ensure(SUPLA_SUPLAN_PERMISSION_READ).AccessStatus);
+  const auto pending = decisions();
+  ASSERT_EQ(1u, pending.size());
+  EXPECT_EQ(SUPLA_SUPLAN_PERMISSION_READ, pending.front().permissions);
+  EXPECT_TRUE(pending.front().peer_requested);
+  ASSERT_EQ(1, commit_cloud_decision(pending.front(), "ACCEPTED"));
+  EXPECT_EQ(SUPLA_SUPLAN_ACCESS_STATUS_GRANTED,
+            manual_ensure(SUPLA_SUPLAN_PERMISSION_READ, 0).AccessStatus);
+  EXPECT_EQ(SUPLA_SUPLAN_RESULT_UNSUPPORTED,
+            manual_ensure(SUPLA_SUPLAN_PERMISSION_CONTROL).Result);
+
+  const auto association = state();
+  ASSERT_EQ(1u, association.acl.size());
+  EXPECT_EQ(resource, association.acl.front().ResourceId);
+  EXPECT_EQ(SUPLA_SUPLAN_PERMISSION_READ,
+            association.acl.front().Permissions);
+}
+
 TEST_F(SupLanHvacWireIntegrationTest, PeerEnsureWaitsForRegistrationReplay) {
   begin_registration(SUPLA_CHANNELTYPE_HVAC, SUPLA_CHANNELFNC_HVAC_THERMOSTAT);
   TSuplaDataPacket packet{};
@@ -3900,9 +3931,17 @@ TEST_F(SupLanHvacIntegrationTest,
       });
       ASSERT_FALSE(HasFatalFailure());
       EXPECT_EQ(scenario == 0 ? 0u : scenario == 5 ? 3u : 1u, edits);
-      uint32_t stored = 0;
-      ASSERT_TRUE(factory()->reference(hvac, field, &stored));
-      EXPECT_EQ(cloud, stored);
+      std::string path = container ? "$.sensors[9].channelId"
+                         : valve ? "$.floodSensorChannelIds[19]"
+                         : binding ? "$.pumpSwitchChannelId"
+                                   : "$.mainThermometerChannelId";
+      EXPECT_EQ(1, scalar("SELECT CASE WHEN JSON_TYPE(JSON_EXTRACT("
+                          "user_config,'" + path +
+                          "')) IN ('INTEGER','DOUBLE') THEN "
+                          "JSON_VALUE(user_config,'" + path + "') ELSE 0 END=" +
+                          std::to_string(cloud) +
+                          " FROM supla_dev_channel WHERE id=" +
+                          std::to_string(hvac)));
       std::string scalar_key = container ? "warningAboveLevel"
                                : valve ? "closeValveOnFloodType" : "minOnTimeS";
       std::string expected = valve ? scenario == 5 ? "ALWAYS" : "ON_CHANGE"

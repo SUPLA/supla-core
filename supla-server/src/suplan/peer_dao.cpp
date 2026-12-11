@@ -576,26 +576,14 @@ bool peer_dao::stream_metadata(uint32_t channel,
 }
 
 // Read-only local config validation; these lookups never authorize a Grant.
-bool peer_dao::reference(uint32_t channel, uint8_t field, uint32_t *out) {
-  std::string path;
-  static const char *hvac_keys[] = {
-      "mainThermometerChannelId", "auxThermometerChannelId",
-      "binarySensorChannelId",    "masterThermostatChannelId",
-      "pumpSwitchChannelId",      "heatOrColdSourceSwitchChannelId"};
-  if (field >= 1 && field <= 6) {
-    path = "$." + std::string(hvac_keys[field - 1]);
-  } else if (field >= 32 && field < 42) {
-    path = "$.sensors[" + to_string(field - 32) + "].channelId";
-  } else if (field >= 64 && field < 84) {
-    path = "$.floodSensorChannelIds[" + to_string(field - 64) + "]";
-  } else {
-    return false;
-  }
+bool peer_dao::get_master_thermostat(uint32_t channel, uint32_t *out) {
   std::vector<std::vector<uint64_t>> rows;
   // Local config validation must not coerce strings/fractions into IDs.
-  std::string value = "JSON_VALUE(user_config,'" + path + "')";
-  std::string type = "JSON_TYPE(JSON_EXTRACT(user_config,'" + path + "'))";
-  if (!select("SELECT CASE WHEN " + type + " IN ('INTEGER','DOUBLE') AND " +
+  const std::string value =
+      "JSON_VALUE(user_config,'$.masterThermostatChannelId')";
+  if (!select("SELECT CASE WHEN JSON_TYPE(JSON_EXTRACT("
+              "user_config,'$.masterThermostatChannelId')) "
+              "IN ('INTEGER','DOUBLE') AND " +
                   value + ">0 AND " + value + "<=2147483647 AND " + value +
                   "=FLOOR(" + value + ") THEN " + value +
                   " ELSE 0 END FROM supla_dev_channel WHERE user_id=" +
