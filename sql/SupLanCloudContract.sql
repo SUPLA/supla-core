@@ -1,9 +1,9 @@
--- Test-only snapshot from supla-cloud 64e2aa1f3003c1c048d24ba061b197d76a696d7f.
--- Schema: Version20261207154421.php. SQL objects: migrations/mariadb/{procedures,views}/.
+-- Test-only Cloud snapshot with SERVER binding projection (protocol 30).
+-- Schema: Version20261207154421.php plus SupLanPeerState.canonicalBindings. SQL objects: migrations/mariadb/{procedures,views}/.
 -- Load after the standard Core test database. Use Cloud migrations for deployments.
 
 CREATE TABLE supla_suplan_acl (id INT AUTO_INCREMENT NOT NULL, user_id INT NOT NULL, source_device_id INT NOT NULL, source_channel_id INT NOT NULL, destination_device_id INT NOT NULL, configuration_channel_id INT DEFAULT NULL, binding_target_channel_id INT DEFAULT NULL, origin TINYINT UNSIGNED NOT NULL COMMENT '(DC2Type:tinyint)', configuration_key VARCHAR(64) DEFAULT NULL, permissions TINYINT UNSIGNED NOT NULL COMMENT '(DC2Type:tinyint)', status TINYINT UNSIGNED NOT NULL COMMENT '(DC2Type:tinyint)', peer_requested TINYINT(1) DEFAULT NULL, source_type INT NOT NULL, source_function INT NOT NULL, revision INT UNSIGNED DEFAULT 1 NOT NULL, created_at DATETIME NOT NULL COMMENT '(DC2Type:utcdatetime)', decided_at DATETIME DEFAULT NULL COMMENT '(DC2Type:utcdatetime)', open_request TINYINT(1) DEFAULT NULL, INDEX IDX_7B5040DBA76ED395 (user_id), INDEX IDX_7B5040DBFC3A541A (source_device_id), INDEX IDX_7B5040DBE41D08E (source_channel_id), INDEX IDX_7B5040DBC524772E (destination_device_id), INDEX IDX_7B5040DB8EC62DFA (configuration_channel_id), INDEX IDX_7B5040DB284CEE0B (binding_target_channel_id), INDEX suplan_acl_destination (user_id, destination_device_id, status, id), INDEX suplan_acl_resource (user_id, source_channel_id, status), INDEX suplan_acl_source (user_id, source_device_id, destination_device_id), UNIQUE INDEX suplan_acl_configuration (configuration_channel_id, configuration_key), UNIQUE INDEX suplan_acl_open_request (user_id, destination_device_id, source_channel_id, open_request), PRIMARY KEY(id)) DEFAULT CHARACTER SET utf8 COLLATE `utf8_unicode_ci` ENGINE = InnoDB;
-CREATE TABLE supla_suplan_peer_state (id INT AUTO_INCREMENT NOT NULL, user_id INT NOT NULL, source_device_id INT NOT NULL, destination_device_id INT NOT NULL, lifecycle TINYINT UNSIGNED DEFAULT 3 NOT NULL COMMENT '(DC2Type:tinyint)', peer_generation INT UNSIGNED DEFAULT 1 NOT NULL, acl_revision INT UNSIGNED DEFAULT 1 NOT NULL, change_revision BIGINT UNSIGNED DEFAULT 0 NOT NULL, provisioned_root_epoch INT UNSIGNED DEFAULT 0 NOT NULL, provisioned_peer_generation INT UNSIGNED DEFAULT 0 NOT NULL, canonical_acl VARBINARY(534) NOT NULL, source_empty_acked TINYINT(1) DEFAULT 0 NOT NULL, destination_empty_acked TINYINT(1) DEFAULT 0 NOT NULL, source_removed TINYINT(1) DEFAULT 0 NOT NULL, destination_removed TINYINT(1) DEFAULT 0 NOT NULL, dirty TINYINT(1) DEFAULT 0 NOT NULL, INDEX IDX_F87ABC4AA76ED395 (user_id), INDEX suplan_peer_dirty (user_id, dirty, id), INDEX suplan_peer_source (user_id, source_device_id, lifecycle), INDEX suplan_peer_destination (user_id, destination_device_id, lifecycle), UNIQUE INDEX suplan_peer_pair (source_device_id, destination_device_id), PRIMARY KEY(id)) DEFAULT CHARACTER SET utf8 COLLATE `utf8_unicode_ci` ENGINE = InnoDB;
+CREATE TABLE supla_suplan_peer_state (id INT AUTO_INCREMENT NOT NULL, user_id INT NOT NULL, source_device_id INT NOT NULL, destination_device_id INT NOT NULL, lifecycle TINYINT UNSIGNED DEFAULT 3 NOT NULL COMMENT '(DC2Type:tinyint)', peer_generation INT UNSIGNED DEFAULT 1 NOT NULL, acl_revision INT UNSIGNED DEFAULT 1 NOT NULL, change_revision BIGINT UNSIGNED DEFAULT 0 NOT NULL, provisioned_root_epoch INT UNSIGNED DEFAULT 0 NOT NULL, provisioned_peer_generation INT UNSIGNED DEFAULT 0 NOT NULL, canonical_acl VARBINARY(534) NOT NULL, canonical_bindings VARBINARY(560) DEFAULT NULL, source_empty_acked TINYINT(1) DEFAULT 0 NOT NULL, destination_empty_acked TINYINT(1) DEFAULT 0 NOT NULL, source_removed TINYINT(1) DEFAULT 0 NOT NULL, destination_removed TINYINT(1) DEFAULT 0 NOT NULL, dirty TINYINT(1) DEFAULT 0 NOT NULL, INDEX IDX_F87ABC4AA76ED395 (user_id), INDEX suplan_peer_dirty (user_id, dirty, id), INDEX suplan_peer_source (user_id, source_device_id, lifecycle), INDEX suplan_peer_destination (user_id, destination_device_id, lifecycle), UNIQUE INDEX suplan_peer_pair (source_device_id, destination_device_id), PRIMARY KEY(id)) DEFAULT CHARACTER SET utf8 COLLATE `utf8_unicode_ci` ENGINE = InnoDB;
 ALTER TABLE supla_suplan_acl ADD CONSTRAINT FK_7B5040DBA76ED395 FOREIGN KEY (user_id) REFERENCES supla_user (id) ON DELETE CASCADE;
 ALTER TABLE supla_suplan_acl ADD CONSTRAINT FK_7B5040DBFC3A541A FOREIGN KEY (source_device_id) REFERENCES supla_iodevice (id) ON DELETE CASCADE;
 ALTER TABLE supla_suplan_acl ADD CONSTRAINT FK_7B5040DBE41D08E FOREIGN KEY (source_channel_id) REFERENCES supla_dev_channel (id) ON DELETE CASCADE;
@@ -401,6 +401,11 @@ proc: BEGIN
     DECLARE v_destination_removed BOOLEAN DEFAULT FALSE;
     DECLARE v_channel INT;
     DECLARE v_permissions INT;
+    DECLARE v_target INT;
+    DECLARE v_pair BINARY(8);
+    DECLARE v_previous BINARY(8);
+    DECLARE v_bindings VARBINARY(560) DEFAULT NULL;
+    DECLARE v_old_bindings VARBINARY(560);
     DECLARE v_current INT DEFAULT 0;
     DECLARE v_union INT DEFAULT 0;
     DECLARE v_count INT DEFAULT 0;
@@ -415,7 +420,7 @@ proc: BEGIN
     DECLARE v_revision BIGINT UNSIGNED;
     DECLARE v_provisioned BIGINT UNSIGNED;
     DECLARE entries CURSOR FOR
-        SELECT a.source_channel_id, a.permissions
+        SELECT a.source_channel_id, a.permissions, a.binding_target_channel_id
         FROM supla_v_suplan_valid_acl a
         JOIN supla_dev_channel c ON c.id = a.source_channel_id AND c.is_virtual = 0
         JOIN supla_iodevice s ON s.id = a.source_device_id AND s.user_id = a.user_id
@@ -425,7 +430,7 @@ proc: BEGIN
         WHERE a.user_id = p_user AND a.source_device_id = p_source
             AND a.destination_device_id = p_destination
             AND v_source_removed = 0 AND v_destination_removed = 0
-        ORDER BY a.source_channel_id, a.id FOR UPDATE;
+        ORDER BY a.source_channel_id, a.binding_target_channel_id, a.id FOR UPDATE;
     DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = TRUE;
 
     IF @@in_transaction = 0 OR p_source = p_destination OR p_create IS NULL THEN
@@ -447,7 +452,7 @@ proc: BEGIN
 
     OPEN entries;
     entry_loop: LOOP
-        FETCH entries INTO v_channel, v_permissions;
+        FETCH entries INTO v_channel, v_permissions, v_target;
         IF v_done THEN LEAVE entry_loop; END IF;
         SET v_member = FALSE;
         SET v_offset = 1;
@@ -467,6 +472,16 @@ proc: BEGIN
                 SET v_acl = CONCAT(v_acl, X'01', UNHEX(LPAD(HEX(v_current), 8, '0')),
                     UNHEX(LPAD(HEX(IF((v_union & 2) <> 0, v_union & 6, v_union)), 2, '0')));
                 SET v_union = 0;
+            END IF;
+            IF v_target IS NOT NULL THEN
+                SET v_pair = UNHEX(CONCAT(LPAD(HEX(v_channel), 8, '0'), LPAD(HEX(v_target), 8, '0')));
+                IF NOT (v_previous <=> v_pair) THEN
+                    IF OCTET_LENGTH(v_bindings) >= 560 THEN
+                        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'SupLAN binding capacity exceeded';
+                    END IF;
+                    SET v_bindings = CONCAT(IFNULL(v_bindings, X''), v_pair);
+                    SET v_previous = v_pair;
+                END IF;
             END IF;
             SET v_current = v_channel;
             SET v_union = v_union | v_permissions;
@@ -488,10 +503,20 @@ proc: BEGIN
             VALUES (p_user, p_source, p_destination, X'');
         SET v_id = LAST_INSERT_ID();
     END IF;
-    SELECT lifecycle, peer_generation, acl_revision, canonical_acl, provisioned_root_epoch
-        INTO v_lifecycle, v_generation, v_revision, v_old, v_provisioned
+    SELECT lifecycle, peer_generation, acl_revision, canonical_acl, canonical_bindings, provisioned_root_epoch
+        INTO v_lifecycle, v_generation, v_revision, v_old, v_old_bindings, v_provisioned
         FROM supla_suplan_peer_state WHERE id = v_id FOR UPDATE;
-    IF v_acl = v_old THEN LEAVE proc; END IF;
+    -- NULL means never managed. Keep an explicit withdrawal for offline Destinations.
+    IF v_bindings IS NULL AND v_old_bindings IS NOT NULL AND OCTET_LENGTH(v_acl) > 0 THEN
+        SET v_bindings = X'';
+    END IF;
+    IF v_acl = v_old THEN
+        IF NOT (v_bindings <=> v_old_bindings) THEN
+            UPDATE supla_suplan_peer_state SET canonical_bindings = v_bindings,
+                dirty = 1, change_revision = change_revision + 1 WHERE id = v_id;
+        END IF;
+        LEAVE proc;
+    END IF;
     IF OCTET_LENGTH(v_acl) > 0 AND v_lifecycle <> 1 THEN
         IF v_root IS NOT NULL AND v_root = v_provisioned THEN SET v_generation = v_generation + 1; END IF;
         SET v_revision = 1;
@@ -507,7 +532,8 @@ proc: BEGIN
     END IF;
     IF OCTET_LENGTH(v_acl) = 0 THEN SET v_lifecycle = 2; END IF;
     UPDATE supla_suplan_peer_state SET lifecycle = v_lifecycle, peer_generation = v_generation,
-        acl_revision = v_revision, canonical_acl = v_acl, dirty = 1, change_revision = change_revision + 1,
+        acl_revision = v_revision, canonical_acl = v_acl, canonical_bindings = v_bindings,
+        dirty = 1, change_revision = change_revision + 1,
         source_empty_acked = 0, destination_empty_acked = 0,
         provisioned_root_epoch = IF(OCTET_LENGTH(v_acl) = 0 AND v_root BETWEEN 1 AND 4294967294, v_root, provisioned_root_epoch)
         WHERE id = v_id;
@@ -541,26 +567,6 @@ BEGIN
         CALL supla_suplan_project(p_user, v_source, v_destination, FALSE);
     END LOOP;
     CLOSE pairs;
-END$$
-
-DROP PROCEDURE IF EXISTS `supla_suplan_share_demand`$$
-CREATE PROCEDURE `supla_suplan_share_demand`(
-    IN p_user INT, IN p_destination INT, IN p_source_channel INT, IN p_target_channel INT
-)
-    NOT DETERMINISTIC MODIFIES SQL DATA SQL SECURITY DEFINER
-BEGIN
-    DECLARE v_lock INT DEFAULT NULL;
-    DECLARE v_entry INT DEFAULT NULL;
-    IF @@in_transaction = 0 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'SupLAN requires caller transaction'; END IF;
-    SELECT id INTO v_lock FROM supla_user WHERE id = p_user FOR UPDATE;
-    IF v_lock IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Unknown SupLAN account'; END IF;
-    SELECT a.id INTO v_entry FROM supla_v_suplan_valid_acl a
-        WHERE a.user_id = p_user AND a.destination_device_id = p_destination AND a.source_channel_id = p_source_channel
-          AND a.origin = 1
-          AND a.binding_target_channel_id = p_target_channel
-        LIMIT 1 FOR UPDATE;
-    IF v_entry IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'No exact SupLAN binding'; END IF;
-    CALL supla_suplan_peer_demand(p_user, p_destination, p_source_channel);
 END$$
 
 DELIMITER ;

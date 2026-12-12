@@ -31,6 +31,8 @@ class peer_transport {
                              TSDS_SuplaSetSuplanSourceAssociation *q) = 0;
   virtual send_result_t send(int device,
                              TSDS_SuplaSetSuplanDestinationAssociation *q) = 0;
+  virtual send_result_t send(int device,
+                             TSD_SuplaSetSuplanResourceBindings *q) = 0;
   virtual void rebootstrap(int source) = 0;
   virtual void diagnostic(uint64_t association, int device, uint8_t result) = 0;
   virtual void transient_diagnostic(uint64_t association, int device,
@@ -46,6 +48,9 @@ class peer_provisioner {
     bool key_requested = false;
     bool committing = false;
     bool conflict = false;
+    // Nonzero only in the second Destination phase. A concurrent Source
+    // acknowledgement can refresh desired without changing this correlation.
+    uint64_t binding_revision = 0;
     uint64_t session = 0;
     std::chrono::steady_clock::time_point deadline;
   };
@@ -53,6 +58,7 @@ class peer_provisioner {
     association_t desired;
     uint32_t wire_root = 0;
     side_t source, destination;
+    bool retry_source = false;
     bool force_key = false;
     bool key_recovery_started = false;
     bool source_no_key_sent = false;
@@ -99,6 +105,15 @@ class peer_provisioner {
   std::shared_ptr<flow_t> flow(uint64_t id, bool create = true);
   void retire_completed(uint64_t id, const std::shared_ptr<flow_t> &flow);
   current_state current(repository *repo, const flow_t &flow, association_t *a);
+  // Compact confirmation survives retirement of the in-flight requests.
+  struct confirmation_t {
+    int destination;
+    uint64_t session;
+    uint32_t root, generation, revision;
+    uint64_t change;
+  };
+  std::map<uint64_t, confirmation_t> confirmed;
+  void send_bindings(flow_t *flow);
   void send_source(flow_t *flow, bool key);
   void send_destination(flow_t *flow, const unsigned char *key);
   void result(flow_t *flow, bool source, uint8_t result);
@@ -120,6 +135,9 @@ class peer_provisioner {
   bool reconcile_dirty(repository *repo, uint64_t id, uint64_t revision);
   void on_source(int device, TDS_SuplaSetSuplanSourceAssociationResult *result,
                  uint64_t session = 0);
+  void on_bindings(
+      int device, const TDS_SuplaSetSuplanResourceBindingsResult *q,
+      uint64_t session = 0);
   void on_destination(
       int device, const TDS_SuplaSetSuplanDestinationAssociationResult *result,
       uint64_t session = 0);

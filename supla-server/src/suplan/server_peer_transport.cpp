@@ -90,6 +90,20 @@ supla_suplan::peer_transport::send_result_t supla_suplan_server_peers::send(
   srpc->unlock();
   return {ok ? send_code::queued : send_code::enqueue_failed, current};
 }
+supla_suplan::peer_transport::send_result_t supla_suplan_server_peers::send(
+    int id, TSD_SuplaSetSuplanResourceBindings *q) {
+  auto d = user->get_devices()->get(id);
+  if (!d || !d->get_connection() || !d->get_connection()->is_secure() ||
+      !d->is_suplan_peer_ready())
+    return {send_code::not_ready, 0};
+  auto current = d->get_connection()->get_session_id();
+  auto srpc = d->get_connection()->get_srpc_adapter();
+  srpc->lock();
+  bool ok =
+      srpc_sd_async_set_suplan_resource_bindings(srpc->get_srpc(), q) > 0;
+  srpc->unlock();
+  return {ok ? send_code::queued : send_code::enqueue_failed, current};
+}
 void supla_suplan_server_peers::rebootstrap(int source) {
   auto d = user->get_devices()->get(source);
   if (d) {

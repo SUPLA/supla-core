@@ -40,6 +40,9 @@ struct association_t {
   bool source_removed = false;
   bool destination_removed = false;
   acl_t acl;
+  uint64_t change_revision = 0;
+  bool bindings_managed = false;
+  std::vector<TSuplaSuplanResourceBinding> bindings;
 };
 struct identity_t {
   uint32_t root = 0;
@@ -99,10 +102,6 @@ class repository {
                                uint8_t permissions, uint8_t mode) {
     return false;
   }
-  virtual bool binding_granted(int source, int destination, uint32_t resource,
-                               uint32_t target, bool *out) { return false; }
-  virtual bool project_share(int destination, uint32_t resource,
-                             uint32_t target) { return false; }
   virtual bool project_peer(int destination, uint32_t resource) {
     return false;
   }
@@ -162,8 +161,6 @@ class peer_service {
       const std::function<bool()> &reconcile = nullptr,
       bool record_request = false,
       TDS_SuplaDeviceChannel_E *metadata = nullptr);
-  TSD_SuplaEnsureResourceShareResult ensure_share(
-      int source, const TDS_SuplaEnsureResourceShare &request);
 };
 
 }  // namespace supla_suplan

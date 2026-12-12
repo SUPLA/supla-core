@@ -56,6 +56,11 @@ class MemoryRepo : public repository {
   explicit MemoryRepo(Store *s) : store(s) {}
   ~MemoryRepo() override { rollback(); }
 
+  bool ack_changed(uint64_t id, uint64_t revision) override {
+    if (store->a.id != id || store->a.dirty_revision != revision) return false;
+    store->a.dirty_revision = 0;
+    return true;
+  }
   bool begin(uint64_t id, association_t *a) override {
     if (store->fail_begin) return false;
     if (store->before_begin) {
@@ -183,10 +188,6 @@ class MemoryRepo : public repository {
         *out |= entry.Permissions;
     return true;
   }
-  bool binding_granted(int, int, uint32_t, uint32_t, bool *out) override {
-    *out = false;
-    return true;
-  }
   bool project_peer(int destination, uint32_t) override {
     return store->a.id && store->a.destination == destination;
   }
@@ -284,6 +285,11 @@ class Transport : public peer_transport {
     }
     return {destination_send_ok ? send_code::queued : destination_failure,
             session(d)};
+  }
+  std::vector<TSD_SuplaSetSuplanResourceBindings> bindings;
+  send_result_t send(int d, TSD_SuplaSetSuplanResourceBindings *q) override {
+    bindings.push_back(*q);
+    return {send_code::queued, session(d)};
   }
   void rebootstrap(int) override { ++refreshes; }
   void diagnostic(uint64_t, int, uint8_t result) override {
@@ -1661,16 +1667,115 @@ TEST_F(SupLanPeerTest, EnsureValidationAndNoAuthorizationOrApprovalCreation) {
   EXPECT_EQ(SUPLA_SUPLAN_RESULT_PERSISTENCE_ERROR, r.Result);
   EXPECT_TRUE(store.authorization.empty());
 }
-TEST_F(SupLanPeerTest, ShareRequiresAuthoritativeBindingNotAnUnrelatedGrant) {
+TEST_F(SupLanPeerTest, BindingsWaitForDestinationAndRetargetWithoutAclReplay) {
+  store.a.change_revision = 7;
+  store.a.bindings_managed = true;
+  store.a.bindings = {{10, 20}};
+  add();
+  source_ok();
+  EXPECT_TRUE(transport.bindings.empty());
+  destination_result();
+  ASSERT_EQ(1u, transport.bindings.size());
+  auto first = transport.bindings.back();
+  EXPECT_EQ(7u, first.ChangeRevision);
+  ASSERT_EQ(1u, first.BindingCount);
+  EXPECT_EQ(20u, first.Bindings[0].TargetChannelId);
+  TDS_SuplaSetSuplanResourceBindingsResult ack = {first.PeerContext, 7, 0};
+  peers.on_bindings(2, &ack);
+  transport.online[1] = false;
+  store.a.change_revision = 8;
+  store.a.bindings = {{10, 21}};
+  ASSERT_TRUE(peers.reconcile(1));
+  ASSERT_EQ(2u, transport.bindings.size());
+  EXPECT_EQ(21u, transport.bindings.back().Bindings[0].TargetChannelId);
+  peers.on_bindings(2, &ack);
+  destination_result();
+  EXPECT_GT(peers.time_left_usec(2), 0u);
+  ack.ChangeRevision = 8;
+  peers.on_bindings(2, &ack);
+  EXPECT_EQ(0u, peers.time_left_usec(2));
+  store.a.change_revision = 9;
+  store.a.bindings.clear();
+  ASSERT_TRUE(peers.reconcile(1));
+  ASSERT_EQ(3u, transport.bindings.size());
+  EXPECT_EQ(0u, transport.bindings.back().BindingCount);
+  EXPECT_EQ(1u, transport.sources.size());
+  EXPECT_EQ(1u, transport.destinations.size());
+  advance(16);
+  EXPECT_EQ(1u, transport.forced.size());
+}
+
+TEST_F(SupLanPeerTest, BindingRetargetWhilePendingWithoutCachedConfirmation) {
+  store.a.change_revision = 7;
+  store.a.bindings_managed = true;
+  store.a.bindings = {{10, 20}};
   installed();
-  TDS_SuplaEnsureResourceShare q = {{1, 10}, {1, 20}, 1};
-  EXPECT_EQ(SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED,
-            peers.grants()->ensure_share(1, q).Result);
-  EXPECT_EQ(SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED,
-            peers.grants()->ensure_share(2, q).Result);
-  q.Permissions = 8;
-  EXPECT_EQ(SUPLA_SUPLAN_RESULT_INVALID_ARGUMENT,
-            peers.grants()->ensure_share(1, q).Result);
+  ASSERT_EQ(1u, transport.bindings.size());
+  PeerProvisionerTestAccess::clear_confirmations(peers);
+  auto context = transport.bindings.front().PeerContext;
+  store.a.dirty_revision = store.a.change_revision = 8;
+  store.a.bindings = {{10, 21}};
+  MemoryRepo repo(&store);
+  ASSERT_TRUE(peers.reconcile_dirty(&repo, 1, 8));
+  EXPECT_EQ(0u, store.a.dirty_revision);
+  ASSERT_EQ(2u, transport.bindings.size());
+  EXPECT_EQ(8u, transport.bindings.back().ChangeRevision);
+  EXPECT_EQ(21u, transport.bindings.back().Bindings[0].TargetChannelId);
+  TDS_SuplaSetSuplanResourceBindingsResult ack = {context, 7, 0};
+  peers.on_bindings(2, &ack);
+  EXPECT_GT(peers.time_left_usec(2), 0u);
+  ack.ChangeRevision = 8;
+  peers.on_bindings(2, &ack);
+  EXPECT_EQ(0u, PeerProvisionerTestAccess::count(peers));
+}
+
+TEST_F(SupLanPeerTest, SourceDatabaseRetryWhileBindingsPending) {
+  installed();
+  store.a.change_revision = 7;
+  store.a.bindings_managed = true;
+  store.a.bindings = {{10, 20}};
+  peers.reconnect(1);
+  ASSERT_EQ(2u, transport.sources.size());
+  ASSERT_EQ(2u, transport.destinations.size());
+  destination_result();
+  ASSERT_EQ(1u, transport.bindings.size());
+  store.fail_find = true;
+  source_ok();
+  store.fail_find = false;
+  advance(5);
+  ASSERT_EQ(3u, transport.sources.size());
+  EXPECT_EQ(0, transport.sources.back().Flags);
+  EXPECT_EQ(1u, transport.bindings.size());
+  TDS_SuplaSetSuplanResourceBindingsResult ack = {
+      transport.bindings.front().PeerContext, 7, 0};
+  peers.on_bindings(2, &ack);
+  EXPECT_GT(peers.time_left_usec(1), 0u);
+  source_ok();
+  EXPECT_EQ(0u, PeerProvisionerTestAccess::count(peers));
+}
+
+TEST_F(SupLanPeerTest, BindingReplayAfterReconnectDoesNotRequireOnlineSource) {
+  installed();
+  transport.online[1] = false;
+  store.a.change_revision = 10;
+  store.a.bindings_managed = true;
+  store.a.bindings = {{10, 20}};
+  ASSERT_TRUE(peers.reconcile(1));
+  ASSERT_EQ(1u, transport.bindings.size());
+  auto first = transport.bindings.back();
+  peers.disconnected(2, 2);
+  transport.sessions[2] = 22;
+  peers.reconnect(2);
+  ASSERT_EQ(2u, transport.destinations.size());
+  EXPECT_EQ(1u, transport.bindings.size());
+  destination_result();
+  ASSERT_EQ(2u, transport.bindings.size());
+  TDS_SuplaSetSuplanResourceBindingsResult ack = {first.PeerContext, 10, 0};
+  peers.on_bindings(2, &ack, 2);
+  EXPECT_GT(peers.time_left_usec(2), 0u);
+  peers.on_bindings(2, &ack, 22);
+  EXPECT_EQ(0u, peers.time_left_usec(2));
+  EXPECT_EQ(0u, PeerProvisionerTestAccess::count(peers));
 }
 
 TEST_F(SupLanPeerTest, CleanupBeforeFirstSourceAckStillFencesReactivation) {

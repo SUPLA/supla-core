@@ -387,6 +387,11 @@ class DeleteTransport : public peer_transport {
     destinations.push_back(*q);
     return {send_code::queued, session(d)};
   }
+  std::vector<TSD_SuplaSetSuplanResourceBindings> bindings;
+  send_result_t send(int d, TSD_SuplaSetSuplanResourceBindings *q) override {
+    bindings.push_back(*q);
+    return {send_code::queued, session(d)};
+  }
   void rebootstrap(int) override { ADD_FAILURE(); }
   void diagnostic(uint64_t, int, uint8_t) override { ADD_FAILURE(); }
 };
@@ -1067,21 +1072,17 @@ TEST_F(SupLanHvacIntegrationTest,
     EXPECT_EQ(0u, wire.ConfigSize);
   }, 0);
 }
-TEST_F(SupLanHvacIntegrationTest, M4EnsureRejectsMalformedBindingIds) {
+TEST_F(SupLanHvacIntegrationTest, MalformedJsonCannotCreateBindings) {
   auto pump = add_channel(source, 238, SUPLA_CHANNELTYPE_RELAY,
                           SUPLA_CHANNELFNC_PUMPSWITCH);
-  TDS_SuplaEnsureResourceShare share = {};
-  share.SourceResource = {SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL, hvac};
-  share.DestinationResource = {SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL, pump};
-  share.Permissions = SUPLA_SUPLAN_PERMISSION_READ;
   for (const auto &value : {"\"" + std::to_string(pump) + "\"",
                             std::to_string(pump) + ".5", std::string("-1"),
                             std::string("4294967296"), std::string("null")}) {
     query("UPDATE supla_dev_channel SET user_config="
           "'{\"pumpSwitchChannelId\":" + value + "}' WHERE id=" +
           std::to_string(hvac));
-    EXPECT_EQ(SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED,
-              service.ensure_share(destination, share).Result);
+    EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_peer_state "
+                        "WHERE canonical_bindings IS NOT NULL"));
     EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_acl"));
   }
 }
@@ -2822,7 +2823,7 @@ TEST_F(SupLanHvacWireIntegrationTest,
 }
 
 TEST_F(SupLanHvacWireIntegrationTest,
-       SourceFirstShareDispatchUsesExactCurrentCloudBinding) {
+       CloudProjectsOnlyTheConfiguredRelay) {
   register_family(SUPLA_CHANNELTYPE_HVAC, SUPLA_CHANNELFNC_HVAC_THERMOSTAT);
   ASSERT_FALSE(HasFatalFailure());
   query("UPDATE supla_dev_channel SET type=" +
@@ -2833,25 +2834,6 @@ TEST_F(SupLanHvacWireIntegrationTest,
         std::to_string(resource) + "}' WHERE id=" + std::to_string(hvac));
   cloud_grant(99126, configuration(hvac, 5), destination, source, hvac, 1,
               resource);
-  TDS_SuplaEnsureResourceShare request = {};
-  request.SourceResource = {SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL, hvac};
-  request.DestinationResource = {SUPLA_SUPLAN_RESOURCE_TYPE_CHANNEL, resource};
-  request.Permissions = SUPLA_SUPLAN_PERMISSION_READ;
-  send_packet(SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_SHARE, &request,
-              sizeof(request));
-  bool got = false;
-  TSuplaDataPacket packet = {};
-  for (int n = 0; n < 8 && !got; ++n) {
-    ASSERT_TRUE(receive_packet(&packet));
-    if (packet.call_id == SUPLA_SD_CALL_ENSURE_SUPLAN_RESOURCE_SHARE_RESULT) {
-      TSD_SuplaEnsureResourceShareResult result = {};
-      memcpy(&result, packet.data, sizeof(result));
-      EXPECT_EQ(SUPLA_SUPLAN_RESULT_OK, result.Result);
-      EXPECT_EQ(source, result.DestinationDeviceId);
-      got = true;
-    }
-  }
-  ASSERT_TRUE(got);
   EXPECT_EQ(1, scalar("SELECT COUNT(*) FROM supla_suplan_acl "
                       "WHERE user_id=99126 AND origin=1 AND " +
                       configuration(hvac, 5).filter()));
@@ -2862,23 +2844,14 @@ TEST_F(SupLanHvacWireIntegrationTest,
   ASSERT_EQ(1u, a.acl.size());
   EXPECT_EQ(hvac, a.acl[0].ResourceId);
   EXPECT_EQ(SUPLA_SUPLAN_PERMISSION_READ, a.acl[0].Permissions);
-  // Authoritative empty config revokes without trusting a replayed SHARE.
+  ASSERT_EQ(1u, a.bindings.size());
+  EXPECT_EQ(hvac, a.bindings.front().SourceChannelId);
+  EXPECT_EQ(resource, a.bindings.front().TargetChannelId);
   query("UPDATE supla_dev_channel SET user_config='{}' WHERE id=" +
         std::to_string(hvac));
   cloud_grant(99126, configuration(hvac, 5), destination, source, hvac, 0);
-  send_packet(SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_SHARE, &request,
-              sizeof(request));
-  got = false;
-  for (int n = 0; n < 8 && !got; ++n) {
-    ASSERT_TRUE(receive_packet(&packet));
-    if (packet.call_id == SUPLA_SD_CALL_ENSURE_SUPLAN_RESOURCE_SHARE_RESULT) {
-      TSD_SuplaEnsureResourceShareResult result = {};
-      memcpy(&result, packet.data, sizeof(result));
-      EXPECT_EQ(SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED, result.Result);
-      got = true;
-    }
-  }
-  ASSERT_TRUE(got);
+  ASSERT_TRUE(peer_dao(99126).find(destination, source, &a));
+  EXPECT_TRUE(a.bindings.empty());
   EXPECT_EQ(0, scalar("SELECT COUNT(*) FROM supla_suplan_acl"));
 }
 
@@ -4054,7 +4027,7 @@ class SupLanCloudGrantIntegrationTest : public testing::Test,
     for (const char *name :
          {"supla_suplan_project", "supla_suplan_peer_prepare",
           "supla_suplan_peer_ack", "supla_suplan_accept_identity",
-          "supla_suplan_peer_demand", "supla_suplan_share_demand",
+          "supla_suplan_peer_demand",
           "supla_resource_access_pending", "supla_suplan_changed_ack",
           "supla_suplan_cleanup", "supla_suplan_observe_root",
           "supla_suplan_resource_cleanup"}) {
@@ -4467,7 +4440,7 @@ TEST_F(SupLanCloudGrantIntegrationTest,
   }
 }
 TEST_F(SupLanCloudGrantIntegrationTest,
-       SourceFirstShareRequiresExactCommittedBindingNotJsonOrSameDeviceTarget) {
+       CommittedBindingRetargetPreservesReadAndReplaysEmptySet) {
   execute("UPDATE supla_dev_channel SET type=" +
           std::to_string(SUPLA_CHANNELTYPE_HVAC) + ",func=" +
           std::to_string(SUPLA_CHANNELFNC_HVAC_THERMOSTAT) +
@@ -4477,19 +4450,6 @@ TEST_F(SupLanCloudGrantIntegrationTest,
           std::to_string(SUPLA_CHANNELFNC_PUMPSWITCH) +
           " WHERE id=" + std::to_string(consumer));
   set_config_entry(configuration(resource, 5), 1, consumer);
-  TDS_SuplaEnsureResourceShare request{};
-  request.SourceResource = {1, resource};
-  request.DestinationResource = {1, consumer};
-  request.Permissions = SUPLA_SUPLAN_PERMISSION_READ;
-  {
-    Sql004Probe probe;
-    probe.restricted = true;
-    EXPECT_EQ(SUPLA_SUPLAN_RESULT_OK,
-              service.ensure_share(source, request).Result);
-    EXPECT_EQ(0u, probe.dml);
-    EXPECT_EQ(1u, probe.calls);
-    probe.finish("adr013-source-first-share");
-  }
   const auto unchanged = state();
   execute("INSERT INTO supla_dev_channel(iodevice_id,user_id,channel_number,"
           "type,func,param1,param2,param3) VALUES(" +
@@ -4497,23 +4457,25 @@ TEST_F(SupLanCloudGrantIntegrationTest,
   int other = scalar("SELECT id FROM supla_dev_channel WHERE iodevice_id=" +
                      std::to_string(destination) + " AND channel_number=254");
   ASSERT_GT(other, 0);
-  request.DestinationResource.ResourceId = other;
-  {
-    Sql004Probe probe;
-    probe.restricted = true;
-    EXPECT_EQ(SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED,
-              service.ensure_share(source, request).Result);
-    EXPECT_EQ(0u, probe.calls);
-  }
-  EXPECT_TRUE(same_state(unchanged, state()));
-  request.DestinationResource.ResourceId = consumer;
+  ASSERT_TRUE(unchanged.bindings_managed);
+  ASSERT_EQ(1u, unchanged.bindings.size());
+  EXPECT_EQ(consumer, unchanged.bindings.front().TargetChannelId);
+  set_config_entry(configuration(resource, 5), 1, other);
+  const auto retarget = state();
+  EXPECT_TRUE(same_state(unchanged, retarget));
+  ASSERT_EQ(1u, retarget.bindings.size());
+  EXPECT_EQ(other, retarget.bindings.front().TargetChannelId);
+  EXPECT_EQ(unchanged.change_revision + 1, retarget.change_revision);
+  set_manual_entry(90003, 1, true);
   set_config_entry(configuration(resource, 5), 0);
   execute("UPDATE supla_dev_channel SET user_config=JSON_OBJECT("
           "'pumpSwitchChannelId'," + std::to_string(consumer) +
           ") WHERE id=" + std::to_string(resource));
-  EXPECT_EQ(SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED,
-            service.ensure_share(source, request).Result);
-  EXPECT_TRUE(state().acl.empty());
+  const auto cleared = state();
+  EXPECT_TRUE(cleared.bindings_managed);
+  EXPECT_TRUE(cleared.bindings.empty());
+  EXPECT_TRUE(same_state(retarget, cleared));
+  EXPECT_EQ(retarget.change_revision + 1, cleared.change_revision);
 }
 TEST_F(SupLanCloudGrantIntegrationTest,
        StreamLegacyAndVirtualSourcesNeedNoPeerButRejectStaleSourceMetadata) {

@@ -42,8 +42,6 @@ class peer_dao : public repository {
                 endpoint_info_t *out) override;
   bool approval_request(int destination, uint32_t resource,
                         approval_request_t *out) override;
-  bool binding_granted(int source, int destination, uint32_t resource,
-                       uint32_t target, bool *out) override;
   bool stream_access(int destination, uint32_t resource,
                      channel_info_t *channel, uint8_t *permissions,
                      bool *ready,
@@ -53,8 +51,6 @@ class peer_dao : public repository {
                     bool peer, uint8_t *out) override;
   bool request_pending(int destination, uint32_t resource, uint8_t permissions,
                        uint8_t mode) override;
-  bool project_share(int destination, uint32_t resource,
-                     uint32_t target) override;
   bool project_peer(int destination, uint32_t resource) override;
   bool cleanup_device(int device) override;
   bool cleanup_resource(uint32_t resource) override;

@@ -384,8 +384,8 @@ static_assert(sizeof(TSD_SuplaEnsureResourceAccessResult) == 3);
 static_assert(offsetof(TSD_SuplaEnsureResourceAccessResult, DeliveryMode) == 2);
 static_assert(sizeof(TSD_SuplaRemoteChannelState) == 40);
 static_assert(offsetof(TSD_SuplaRemoteChannelState, Channel) == 4);
-static_assert(sizeof(TDS_SuplaEnsureResourceShare) == 11);
-static_assert(sizeof(TSD_SuplaEnsureResourceShareResult) == 5);
+static_assert(sizeof(TSD_SuplaSetSuplanResourceBindings) == 600);
+static_assert(sizeof(TDS_SuplaSetSuplanResourceBindingsResult) == 36);
 static_assert(offsetof(TSD_SuplaDeviceIdentities, ChannelId) == 8);
 static_assert(offsetof(TSDS_SuplaSetSuplanSourceAssociation, Acl) == 34);
 static_assert(offsetof(TSDS_SuplaSetSuplanDestinationAssociation, Resources) ==

@@ -40,6 +40,8 @@ class supla_suplan_server_peers : public supla_suplan::peer_transport {
                      TSDS_SuplaSetSuplanSourceAssociation *q) override;
   send_result_t send(int device,
                      TSDS_SuplaSetSuplanDestinationAssociation *q) override;
+  send_result_t send(int device,
+                     TSD_SuplaSetSuplanResourceBindings *q) override;
   void rebootstrap(int source) override;
   void diagnostic(uint64_t association, int device, uint8_t result) override;
   void transient_diagnostic(uint64_t association, int device,

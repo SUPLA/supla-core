@@ -320,8 +320,8 @@ extern char sproto_tag[SUPLA_TAG_SIZE];
 #define SUPLA_SD_CALL_ENSURE_SUPLAN_RESOURCE_ACCESS_RESULT 1350  // ver. >= 30
 
 // Request a Source resource share with the owner of a Destination resource.
-#define SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_SHARE 1360         // ver. >= 30
-#define SUPLA_SD_CALL_ENSURE_SUPLAN_RESOURCE_SHARE_RESULT 1370  // ver. >= 30
+#define SUPLA_SD_CALL_SET_SUPLAN_RESOURCE_BINDINGS 1360         // ver. >= 30
+#define SUPLA_DS_CALL_SET_SUPLAN_RESOURCE_BINDINGS_RESULT 1370  // ver. >= 30
 
 // Deliver a full remote Channel snapshot over the Device-to-Server connection.
 #define SUPLA_SD_CALL_REMOTE_CHANNEL_STATE 1380  // ver. >= 30
@@ -883,16 +883,26 @@ typedef struct {
   unsigned char DeliveryMode;  // SUPLA_RESOURCE_DELIVERY_
 } TSD_SuplaEnsureResourceAccessResult;
 
+// Complete SERVER-owned snapshot for one Destination association.
+#define SUPLA_SUPLAN_MAX_BINDINGS 70
 typedef struct {
-  TSuplaSuplanResource SourceResource;
-  TSuplaSuplanResource DestinationResource;
-  unsigned char Permissions;
-} TDS_SuplaEnsureResourceShare;
+  unsigned _supla_int_t SourceChannelId;
+  unsigned _supla_int_t TargetChannelId;
+} TSuplaSuplanResourceBinding;
 
 typedef struct {
+  TSuplaSuplanPeerContext PeerContext;
+  unsigned _supla_int_t AclRevision;
+  unsigned _supla_int64_t ChangeRevision;
+  unsigned char BindingCount;
+  TSuplaSuplanResourceBinding Bindings[SUPLA_SUPLAN_MAX_BINDINGS];
+} TSD_SuplaSetSuplanResourceBindings;
+
+typedef struct {
+  TSuplaSuplanPeerContext PeerContext;
+  unsigned _supla_int64_t ChangeRevision;
   unsigned char Result;
-  _supla_int_t DestinationDeviceId;  // meaningful only when Result == OK
-} TSD_SuplaEnsureResourceShareResult;
+} TDS_SuplaSetSuplanResourceBindingsResult;
 
 typedef struct {
   char tag[SUPLA_TAG_SIZE];

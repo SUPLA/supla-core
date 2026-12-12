@@ -1311,20 +1311,26 @@ char SRPC_ICACHE_FLASH srpc_getdata(void *_srpc, TsrpcReceivedData *rd,
         }
         break;
 
-      case SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_SHARE:
-        if (srpc->sdp.data_size == sizeof(TDS_SuplaEnsureResourceShare)) {
-          rd->data.ds_ensure_suplan_resource_share =
-              (TDS_SuplaEnsureResourceShare *)calloc(
-                  1, sizeof(TDS_SuplaEnsureResourceShare));
+      case SUPLA_SD_CALL_SET_SUPLAN_RESOURCE_BINDINGS:
+        {
+          const TSD_SuplaSetSuplanResourceBindings *data =
+              (const TSD_SuplaSetSuplanResourceBindings *)srpc->sdp.data;
+          if (srpc->sdp.data_size < offsetof(TSD_SuplaSetSuplanResourceBindings, Bindings) ||
+              data->BindingCount > SUPLA_SUPLAN_MAX_BINDINGS ||
+              srpc->sdp.data_size != offsetof(TSD_SuplaSetSuplanResourceBindings, Bindings) +
+                  data->BindingCount * sizeof(data->Bindings[0])) break;
+          rd->data.sd_set_suplan_resource_bindings =
+              (TSD_SuplaSetSuplanResourceBindings *)calloc(
+                  1, sizeof(TSD_SuplaSetSuplanResourceBindings));
         }
         break;
 
-      case SUPLA_SD_CALL_ENSURE_SUPLAN_RESOURCE_SHARE_RESULT:
+      case SUPLA_DS_CALL_SET_SUPLAN_RESOURCE_BINDINGS_RESULT:
         if (srpc->sdp.data_size ==
-            sizeof(TSD_SuplaEnsureResourceShareResult)) {
-          rd->data.sd_ensure_suplan_resource_share_result =
-              (TSD_SuplaEnsureResourceShareResult *)calloc(
-                  1, sizeof(TSD_SuplaEnsureResourceShareResult));
+            sizeof(TDS_SuplaSetSuplanResourceBindingsResult)) {
+          rd->data.ds_set_suplan_resource_bindings_result =
+              (TDS_SuplaSetSuplanResourceBindingsResult *)calloc(
+                  1, sizeof(TDS_SuplaSetSuplanResourceBindingsResult));
         }
         break;
 
@@ -2088,8 +2094,8 @@ srpc_call_min_version_required(void *_srpc, unsigned _supla_int_t call_id) {
     case SUPLA_DS_CALL_SET_SUPLAN_DESTINATION_ASSOCIATION_RESULT:
     case SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_ACCESS:
     case SUPLA_SD_CALL_ENSURE_SUPLAN_RESOURCE_ACCESS_RESULT:
-    case SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_SHARE:
-    case SUPLA_SD_CALL_ENSURE_SUPLAN_RESOURCE_SHARE_RESULT:
+    case SUPLA_SD_CALL_SET_SUPLAN_RESOURCE_BINDINGS:
+    case SUPLA_DS_CALL_SET_SUPLAN_RESOURCE_BINDINGS_RESULT:
     case SUPLA_SD_CALL_REMOTE_CHANNEL_STATE:
       return SUPLA_SUPLAN_MIN_PROTO_VERSION;
     case SUPLA_SD_CALL_DEVICE_SYNC_DONE:
@@ -2752,26 +2758,28 @@ srpc_sd_async_ensure_suplan_resource_access_result(
       sizeof(TSD_SuplaEnsureResourceAccessResult));
 }
 
-_supla_int_t SRPC_ICACHE_FLASH srpc_ds_async_ensure_suplan_resource_share(
-    void *_srpc, TDS_SuplaEnsureResourceShare *data) {
-  if (!data) {
+_supla_int_t SRPC_ICACHE_FLASH srpc_sd_async_set_suplan_resource_bindings(
+    void *_srpc, TSD_SuplaSetSuplanResourceBindings *data) {
+  if (!data || data->BindingCount > SUPLA_SUPLAN_MAX_BINDINGS) {
     return 0;
   }
 
-  return srpc_async_call(_srpc, SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_SHARE,
-                         (char *)data, sizeof(TDS_SuplaEnsureResourceShare));
+  return srpc_async_call(_srpc, SUPLA_SD_CALL_SET_SUPLAN_RESOURCE_BINDINGS,
+                         (char *)data,
+                         offsetof(TSD_SuplaSetSuplanResourceBindings, Bindings) +
+                             data->BindingCount * sizeof(data->Bindings[0]));
 }
 
 _supla_int_t SRPC_ICACHE_FLASH
-srpc_sd_async_ensure_suplan_resource_share_result(
-    void *_srpc, TSD_SuplaEnsureResourceShareResult *data) {
+srpc_ds_async_set_suplan_resource_bindings_result(
+    void *_srpc, TDS_SuplaSetSuplanResourceBindingsResult *data) {
   if (!data) {
     return 0;
   }
 
   return srpc_async_call(
-      _srpc, SUPLA_SD_CALL_ENSURE_SUPLAN_RESOURCE_SHARE_RESULT, (char *)data,
-      sizeof(TSD_SuplaEnsureResourceShareResult));
+      _srpc, SUPLA_DS_CALL_SET_SUPLAN_RESOURCE_BINDINGS_RESULT, (char *)data,
+      sizeof(TDS_SuplaSetSuplanResourceBindingsResult));
 }
 
 _supla_int_t SRPC_ICACHE_FLASH srpc_sd_async_remote_channel_state(

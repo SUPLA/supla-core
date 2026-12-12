@@ -872,8 +872,8 @@ TEST_F(ProtoTest, suplan_frozen_wire_sizes) {
   EXPECT_EQ(0, SUPLA_RESOURCE_DELIVERY_INVALID);
   EXPECT_EQ(1, SUPLA_RESOURCE_DELIVERY_SUPLAN_PEER);
   EXPECT_EQ(2, SUPLA_RESOURCE_DELIVERY_SERVER_STREAM);
-  EXPECT_EQ(11U, sizeof(TDS_SuplaEnsureResourceShare));
-  EXPECT_EQ(5U, sizeof(TSD_SuplaEnsureResourceShareResult));
+  EXPECT_EQ(600U, sizeof(TSD_SuplaSetSuplanResourceBindings));
+  EXPECT_EQ(36U, sizeof(TDS_SuplaSetSuplanResourceBindingsResult));
   EXPECT_EQ(8U, offsetof(TSD_SuplaDeviceIdentities, ChannelId));
   EXPECT_EQ(34U, offsetof(TSDS_SuplaSetSuplanSourceAssociation, Acl));
   EXPECT_EQ(66U,

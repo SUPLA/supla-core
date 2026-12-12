@@ -3,6 +3,7 @@
 #include "suplan/peer_dao.h"
 
 #include <algorithm>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -77,7 +78,7 @@ bool peer_dao::read(const std::string &where, association_t *a, bool lock) {
       "acl_revision,provisioned_root_epoch,provisioned_peer_generation,"
       "source_empty_acked,destination_empty_acked,source_removed,destination_"
       "removed,IF(dirty,change_revision,0),"
-      "canonical_acl FROM supla_suplan_peer_state WHERE " +
+      "canonical_acl,change_revision,canonical_bindings FROM supla_suplan_peer_state WHERE " +
       scope() + " AND " + where + (lock ? " FOR UPDATE" : "");
   MYSQL_STMT *stmt = nullptr;
   if (!dba.stmt_execute(reinterpret_cast<void **>(&stmt), sql.c_str(), nullptr,
@@ -86,7 +87,10 @@ bool peer_dao::read(const std::string &where, association_t *a, bool lock) {
   uint64_t values[13] = {};
   unsigned char blob[SUPLA_SUPLAN_MAX_ACL_ENTRIES * 6] = {};
   unsigned long size = 0;
-  MYSQL_BIND binds[14] = {};
+  unsigned char bindings[SUPLA_SUPLAN_MAX_BINDINGS * 8];
+  unsigned long length = 0;
+  my_bool absent = false;
+  MYSQL_BIND binds[16] = {};
   for (size_t i = 0; i < 13; ++i) {
     binds[i].buffer_type = MYSQL_TYPE_LONGLONG;
     binds[i].buffer = &values[i];
@@ -96,6 +100,14 @@ bool peer_dao::read(const std::string &where, association_t *a, bool lock) {
   binds[13].buffer = blob;
   binds[13].buffer_length = sizeof(blob);
   binds[13].length = &size;
+  binds[14].buffer_type = MYSQL_TYPE_LONGLONG;
+  binds[14].buffer = &a->change_revision;
+  binds[14].is_unsigned = true;
+  binds[15].buffer_type = MYSQL_TYPE_BLOB;
+  binds[15].buffer = bindings;
+  binds[15].buffer_length = sizeof(bindings);
+  binds[15].length = &length;
+  binds[15].is_null = &absent;
   bool ok = !mysql_stmt_bind_result(stmt, binds);
   int status = ok ? mysql_stmt_fetch(stmt) : 1;
   if (status == 0) {
@@ -112,8 +124,22 @@ bool peer_dao::read(const std::string &where, association_t *a, bool lock) {
     a->source_removed = values[10];
     a->destination_removed = values[11];
     a->dirty_revision = values[12];
+    a->bindings_managed = !absent;
     ok = size <= sizeof(blob) && decode_acl(blob, size, &a->acl) &&
          a->generation && a->revision && values[3] >= 1 && values[3] <= 3;
+    if (ok && !absent) {
+      ok = a->change_revision && length <= sizeof(bindings) && !(length % 8);
+      for (size_t i = 0; ok && i < length; i += 8) {
+        uint32_t source = 0, target = 0;
+        for (size_t j = 0; j < 4; ++j) {
+          source = (source << 8) | bindings[i + j];
+          target = (target << 8) | bindings[i + j + 4];
+        }
+        ok = source && source <= INT32_MAX && target && target <= INT32_MAX &&
+             (!i || memcmp(bindings + i - 8, bindings + i, 8) < 0);
+        if (ok) a->bindings.push_back({source, target});
+      }
+    }
   } else {
     ok = status == MYSQL_NO_DATA;
   }
@@ -410,28 +436,6 @@ bool peer_dao::approval_request(int destination, uint32_t resource,
   return true;
 }
 
-bool peer_dao::binding_granted(int source, int destination, uint32_t resource,
-                               uint32_t target, bool *out) {
-  *out = false;
-  std::vector<std::vector<uint64_t>> rows;
-  if (!select("SELECT EXISTS(SELECT 1 FROM supla_v_suplan_valid_acl WHERE " +
-                  scope() + " AND source_device_id=" + to_string(source) +
-                  " AND destination_device_id=" + to_string(destination) +
-                  " AND source_channel_id=" + to_string(resource) +
-                  " AND binding_target_channel_id=" + to_string(target) +
-                  " AND origin=1)",
-              &rows, 1)) {
-    return false;
-  }
-  *out = !rows.empty() && rows.front()[0] != 0;
-  return true;
-}
-bool peer_dao::project_share(int destination, uint32_t resource,
-                             uint32_t target) {
-  return call_transaction("CALL supla_suplan_share_demand(" + to_string(user) +
-                          "," + to_string(destination) + "," +
-                          to_string(resource) + "," + to_string(target) + ")");
-}
 bool peer_dao::stream_access(int destination, uint32_t resource,
                              channel_info_t *channel, uint8_t *permissions,
                              bool *ready, TDS_SuplaDeviceChannel_E *metadata) {

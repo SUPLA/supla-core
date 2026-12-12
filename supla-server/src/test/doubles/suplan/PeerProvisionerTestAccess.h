@@ -6,6 +6,10 @@
 namespace supla_suplan {
 class PeerProvisionerTestAccess {
  public:
+  static void clear_confirmations(peer_provisioner &peers) {
+    std::lock_guard<std::mutex> lock(peers.flows_mutex);
+    peers.confirmed.clear();
+  }
   static size_t count(peer_provisioner &peers) {
     std::lock_guard<std::mutex> lock(peers.flows_mutex);
     return peers.flows.size();

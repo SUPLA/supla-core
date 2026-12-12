@@ -557,8 +557,8 @@ vector<int> SrpcTest::get_call_ids(int version) {
               SUPLA_DS_CALL_SET_SUPLAN_DESTINATION_ASSOCIATION_RESULT,
               SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_ACCESS,
               SUPLA_SD_CALL_ENSURE_SUPLAN_RESOURCE_ACCESS_RESULT,
-              SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_SHARE,
-              SUPLA_SD_CALL_ENSURE_SUPLAN_RESOURCE_SHARE_RESULT,
+              SUPLA_SD_CALL_SET_SUPLAN_RESOURCE_BINDINGS,
+              SUPLA_DS_CALL_SET_SUPLAN_RESOURCE_BINDINGS_RESULT,
               SUPLA_SD_CALL_REMOTE_CHANNEL_STATE};
   }
 
@@ -4941,60 +4941,39 @@ TEST_F(SrpcTest,
             srpc_sd_async_ensure_suplan_resource_access_result(srpc, &param));
 }
 
-SRPC_CALL_BASIC_TEST(srpc_ds_async_ensure_suplan_resource_share,
-                     TDS_SuplaEnsureResourceShare,
-                     SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_SHARE, 34,
-                     ds_ensure_suplan_resource_share)
+SUPLAN_VARIABLE_TESTS(srpc_sd_async_set_suplan_resource_bindings,
+                      TSD_SuplaSetSuplanResourceBindings,
+                      SUPLA_SD_CALL_SET_SUPLAN_RESOURCE_BINDINGS,
+                      sd_set_suplan_resource_bindings, BindingCount,
+                      Bindings, SUPLA_SUPLAN_MAX_BINDINGS)
+
+SRPC_CALL_BASIC_TEST(srpc_ds_async_set_suplan_resource_bindings_result,
+                     TDS_SuplaSetSuplanResourceBindingsResult,
+                     SUPLA_DS_CALL_SET_SUPLAN_RESOURCE_BINDINGS_RESULT, 59,
+                     ds_set_suplan_resource_bindings_result)
 
 TEST_F(SrpcTest,
-       srpc_ds_async_ensure_suplan_resource_share_malformed_receive) {
-  TDS_SuplaEnsureResourceShare param = {};
+       srpc_ds_async_set_suplan_resource_bindings_result_malformed_receive) {
+  TDS_SuplaSetSuplanResourceBindingsResult param = {};
   for (size_t size = 0; size < sizeof(param); ++size) {
     SCOPED_TRACE(size);
-    ReceiveSuplanMalformed(SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_SHARE, &param,
-                           size);
-  }
-  unsigned char oversized[sizeof(param) + 1] = {};
-  ReceiveSuplanMalformed(SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_SHARE, oversized,
-                         sizeof(oversized));
-}
-
-TEST_F(SrpcTest, srpc_ds_async_ensure_suplan_resource_share_invalid_send) {
-  srpc = srpcInit();
-  TDS_SuplaEnsureResourceShare param = {};
-  EXPECT_EQ(0, srpc_ds_async_ensure_suplan_resource_share(srpc, nullptr));
-  srpc_set_proto_version(srpc, 29);
-  EXPECT_EQ(SUPLA_RESULT_FALSE,
-            srpc_ds_async_ensure_suplan_resource_share(srpc, &param));
-}
-
-SRPC_CALL_BASIC_TEST(srpc_sd_async_ensure_suplan_resource_share_result,
-                     TSD_SuplaEnsureResourceShareResult,
-                     SUPLA_SD_CALL_ENSURE_SUPLAN_RESOURCE_SHARE_RESULT, 28,
-                     sd_ensure_suplan_resource_share_result)
-
-TEST_F(SrpcTest,
-       srpc_sd_async_ensure_suplan_resource_share_result_malformed_receive) {
-  TSD_SuplaEnsureResourceShareResult param = {};
-  for (size_t size = 0; size < sizeof(param); ++size) {
-    SCOPED_TRACE(size);
-    ReceiveSuplanMalformed(SUPLA_SD_CALL_ENSURE_SUPLAN_RESOURCE_SHARE_RESULT,
+    ReceiveSuplanMalformed(SUPLA_DS_CALL_SET_SUPLAN_RESOURCE_BINDINGS_RESULT,
                            &param, size);
   }
   unsigned char oversized[sizeof(param) + 1] = {};
-  ReceiveSuplanMalformed(SUPLA_SD_CALL_ENSURE_SUPLAN_RESOURCE_SHARE_RESULT,
+  ReceiveSuplanMalformed(SUPLA_DS_CALL_SET_SUPLAN_RESOURCE_BINDINGS_RESULT,
                          oversized, sizeof(oversized));
 }
 
 TEST_F(SrpcTest,
-       srpc_sd_async_ensure_suplan_resource_share_result_invalid_send) {
+       srpc_ds_async_set_suplan_resource_bindings_result_invalid_send) {
   srpc = srpcInit();
-  TSD_SuplaEnsureResourceShareResult param = {};
+  TDS_SuplaSetSuplanResourceBindingsResult param = {};
   EXPECT_EQ(0,
-            srpc_sd_async_ensure_suplan_resource_share_result(srpc, nullptr));
+            srpc_ds_async_set_suplan_resource_bindings_result(srpc, nullptr));
   srpc_set_proto_version(srpc, 29);
   EXPECT_EQ(SUPLA_RESULT_FALSE,
-            srpc_sd_async_ensure_suplan_resource_share_result(srpc, &param));
+            srpc_ds_async_set_suplan_resource_bindings_result(srpc, &param));
 }
 
 TEST_F(SrpcTest, suplan_device_identities_negative_count) {
@@ -5017,8 +4996,8 @@ TEST_F(SrpcTest, suplan_call_ids_and_versions) {
       SUPLA_DS_CALL_SET_SUPLAN_DESTINATION_ASSOCIATION_RESULT,
       SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_ACCESS,
       SUPLA_SD_CALL_ENSURE_SUPLAN_RESOURCE_ACCESS_RESULT,
-      SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_SHARE,
-      SUPLA_SD_CALL_ENSURE_SUPLAN_RESOURCE_SHARE_RESULT,
+      SUPLA_SD_CALL_SET_SUPLAN_RESOURCE_BINDINGS,
+      SUPLA_DS_CALL_SET_SUPLAN_RESOURCE_BINDINGS_RESULT,
       SUPLA_SD_CALL_REMOTE_CHANNEL_STATE};
   ASSERT_EQ(11U, calls.size());
   for (size_t i = 0; i < calls.size(); ++i) {

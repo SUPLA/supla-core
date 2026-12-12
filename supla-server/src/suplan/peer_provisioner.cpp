@@ -157,7 +157,9 @@ void peer_provisioner::iterate(int device) {
         auto state = current(repo.get(), *f, &a);
         if (state == current_state::database_error) {
           db_failure(f.get(), source);
-        } else if (state == current_state::stale) {
+        } else if (state == current_state::stale ||
+                   (side.binding_revision &&
+                    side.binding_revision != a.change_revision)) {
           side.pending = false;
           reconcile_locked(id, false);
           break;
@@ -294,6 +296,7 @@ void peer_provisioner::db_failure(flow_t *f, bool source) {
       f->source = {};
     }
   }
+  if (source) f->retry_source = true;
   side = {};
   f->refresh_at = clock() + std::chrono::seconds(5);
   transport->diagnostic(f->desired.id, 0,
@@ -356,6 +359,7 @@ void peer_provisioner::send_source(flow_t *f, bool key) {
   q.Flags = key ? SUPLA_SUPLAN_SOURCE_FLAG_RETURN_PEER_KEY : 0;
   q.AclEntryCount = f->desired.acl.size();
   std::copy(f->desired.acl.begin(), f->desired.acl.end(), q.Acl);
+  f->retry_source = false;
   f->source.sent = true;
   f->source.key_requested = key;
   if (!key) f->source_no_key_sent = true;
@@ -379,6 +383,19 @@ void peer_provisioner::send_destination(flow_t *f, const unsigned char *key) {
   // No key is retained for retries: reconnect requests deterministic rederive.
   wipe_key(q.PeerKey, sizeof(q.PeerKey));
   sent(f, false, outcome);
+}
+void peer_provisioner::send_bindings(flow_t *f) {
+  const auto &a = f->desired;
+  TSD_SuplaSetSuplanResourceBindings q = {};
+  q.PeerContext = context(a, f->wire_root);
+  q.AclRevision = a.revision;
+  q.ChangeRevision = a.change_revision;
+  q.BindingCount = a.bindings.size();
+  std::copy(a.bindings.begin(), a.bindings.end(), q.Bindings);
+  f->destination = {};
+  f->destination.sent = true;
+  f->destination.binding_revision = q.ChangeRevision;
+  sent(f, false, transport->send(a.destination, &q));
 }
 bool peer_provisioner::reconcile(uint64_t id, bool meaningful_event) {
   auto gate = association_gate(id);
@@ -413,6 +430,10 @@ bool peer_provisioner::reconcile_locked(uint64_t id, bool meaningful_event,
     return false;
   }
   if (!a.id || a.lifecycle == lifecycle_t::dormant) {
+    {
+      std::lock_guard<std::mutex> lock(flows_mutex);
+      confirmed.erase(id);
+    }
     auto old = flow(id, false);
     if (old) {
       old->source = old->destination = {};
@@ -466,6 +487,54 @@ bool peer_provisioner::reconcile_locked(uint64_t id, bool meaningful_event,
     resolved(a.source, id);
     resolved(a.destination, id);
   }
+  bool bindings_only = false;
+  bool delivered = false;
+  const auto session = transport->session(a.destination);
+  {
+    std::lock_guard<std::mutex> lock(flows_mutex);
+    auto it = confirmed.find(id);
+    if (it != confirmed.end()) {
+      const auto &last = it->second;
+      if (!session || last.session != session || last.root != root ||
+          last.generation != a.generation || last.revision != a.revision ||
+          last.destination != a.destination ||
+          a.lifecycle != lifecycle_t::active) {
+        confirmed.erase(it);
+      } else if (!meaningful_event && a.bindings_managed) {
+        delivered = last.change == a.change_revision;
+        bindings_only = !delivered;
+      }
+    }
+  }
+  // An in-flight binding also proves the association was accepted, even
+  // when the bounded confirmation cache could not retain this pair.
+  if (unchanged && !meaningful_event && a.bindings_managed && session &&
+      f->destination.session == session && f->destination.binding_revision &&
+      f->destination.binding_revision != a.change_revision) {
+    bindings_only = true;
+  }
+  if (bindings_only && unchanged && f->retry_source &&
+      f->refresh_at == time_point_t() && !f->force_key) {
+    send_source(f.get(), false);
+  }
+  if (delivered && handed_off) {
+    // An earlier handoff succeeded but its SQL dirty-marker ACK was lost.
+    retire_completed(id, f);
+    return true;
+  }
+  if (bindings_only) {
+    if (f->destination.binding_revision == a.change_revision &&
+        (f->destination.pending || f->destination.blocked)) return true;
+    f->desired = a;
+    f->wire_root = root;
+    {
+      std::lock_guard<std::mutex> lock(flows_mutex);
+      pairs[{a.source, a.destination}] = id;
+    }
+    send_bindings(f.get());
+    retire_completed(id, f);
+    return true;
+  }
   if (!unchanged || meaningful_event) {
     // Destination reconnect must not overlap a still-live Source request
     // with a different RETURN_PEER_KEY flag: the frozen reply has no flag echo.
@@ -474,7 +543,8 @@ bool peer_provisioner::reconcile_locked(uint64_t id, bool meaningful_event,
     // Neither reconnect nor provisioned-root bookkeeping repairs a conflict
     // at the same wire context/revision. A changed payload alone is not repair.
     if (same_revision && f->source.conflict) pending_source = f->source;
-    if (same_revision && f->destination.conflict)
+    if (same_revision && f->destination.conflict &&
+        !f->destination.binding_revision)
       conflict_destination = f->destination;
     bool force_key = false;
     bool source_no_key_sent = unchanged && f->source_no_key_sent;
@@ -534,10 +604,11 @@ void peer_provisioner::result(flow_t *f, bool source, uint8_t code) {
   if (code == SUPLA_SUPLAN_RESULT_OK) {
     resolved(source ? f->desired.source : f->desired.destination,
              f->desired.id);
-    side.session = 0;
+    if (!side.binding_revision) side.session = 0;
     return;
   }
-  if (!source && code == SUPLA_SUPLAN_RESULT_PEER_KEY_REQUIRED &&
+  if (!source && !side.binding_revision &&
+      code == SUPLA_SUPLAN_RESULT_PEER_KEY_REQUIRED &&
       f->desired.lifecycle == lifecycle_t::active && !f->key_recovery_started &&
       !f->source.blocked) {
     f->key_recovery_started = true;
@@ -699,7 +770,7 @@ void peer_provisioner::on_destination(
     auto f = flow(id, false);
     association_t a;
     if (!f || device != f->desired.destination || !f->destination.pending ||
-        f->destination.committing ||
+        f->destination.binding_revision || f->destination.committing ||
         f->destination.session != session)
       return;
     auto wire = f->desired;
@@ -731,11 +802,48 @@ void peer_provisioner::on_destination(
       f->destination.pending = false;
       f->destination.committing = true;
     } else {
-      result(f.get(), false, q->Result);
+      if (q->Result == SUPLA_SUPLAN_RESULT_OK) {
+        std::lock_guard<std::mutex> lock(flows_mutex);
+        // Fall back to the full association exchange on a cache miss.
+        if (confirmed.size() < 4096 || confirmed.count(id))
+          confirmed[id] = {device, session, f->wire_root, a.generation,
+                           a.revision,
+                           a.bindings_managed ? 0 : a.change_revision};
+      }
+      if (q->Result == SUPLA_SUPLAN_RESULT_OK && a.bindings_managed) {
+        f->desired = a;
+        send_bindings(f.get());
+      } else {
+        result(f.get(), false, q->Result);
+      }
     }
     retire_completed(pair.id, f);
   }
   if (ack) finish_cleanup(cleanup, false, flow(cleanup.id, false));
+}
+void peer_provisioner::on_bindings(
+    int device, const TDS_SuplaSetSuplanResourceBindingsResult *q,
+    uint64_t session) {
+  if (!q) return;
+  if (!session) session = transport->session(device);
+  auto id = correlate(q->PeerContext);
+  if (!id) return;
+  auto gate = association_gate(id);
+  std::lock_guard<std::mutex> lock(*gate);
+  auto f = flow(id, false);
+  if (!f || !f->destination.binding_revision || !f->destination.pending ||
+      device != f->desired.destination || session != f->destination.session ||
+      q->ChangeRevision != f->destination.binding_revision ||
+      !matches(q->PeerContext, f->desired)) return;
+  schedule_guard update{this, id};
+  if (q->Result == SUPLA_SUPLAN_RESULT_OK) {
+    std::lock_guard<std::mutex> guard(flows_mutex);
+    auto it = confirmed.find(id);
+    if (it != confirmed.end() && it->second.session == session)
+      it->second.change = q->ChangeRevision;
+  }
+  result(f.get(), false, q->Result);
+  retire_completed(id, f);
 }
 void peer_provisioner::finish_cleanup(const association_t &sent, bool source,
                                       const std::shared_ptr<flow_t> &f) {
@@ -761,6 +869,13 @@ void peer_provisioner::disconnected(int device, uint64_t session) {
   bool signal = false;
   {
     std::lock_guard<std::mutex> lock(flows_mutex);
+    for (auto it = confirmed.begin(); it != confirmed.end();) {
+      if (it->second.destination == device &&
+          (!session || session == it->second.session))
+        it = confirmed.erase(it);
+      else
+        ++it;
+    }
     for (auto &entry : reconnect_due) {
       if (entry.second.owner == device) {
         entry.second.owner = replacement;

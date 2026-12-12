@@ -14,7 +14,7 @@ class supla_ch_suplan_peer_calls
     return id == SUPLA_DS_CALL_SET_SUPLAN_SOURCE_ASSOCIATION_RESULT ||
            id == SUPLA_DS_CALL_SET_SUPLAN_DESTINATION_ASSOCIATION_RESULT ||
            id == SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_ACCESS ||
-           id == SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_SHARE;
+           id == SUPLA_DS_CALL_SET_SUPLAN_RESOURCE_BINDINGS_RESULT;
   }
 
  protected:
@@ -50,7 +50,8 @@ class supla_ch_suplan_peer_calls
     auto source_result = rd->data.ds_set_suplan_source_association_result;
     bool insecure_result =
         (id == SUPLA_DS_CALL_SET_SUPLAN_SOURCE_ASSOCIATION_RESULT ||
-         id == SUPLA_DS_CALL_SET_SUPLAN_DESTINATION_ASSOCIATION_RESULT) &&
+         id == SUPLA_DS_CALL_SET_SUPLAN_DESTINATION_ASSOCIATION_RESULT ||
+         id == SUPLA_DS_CALL_SET_SUPLAN_RESOURCE_BINDINGS_RESULT) &&
         (!d->get_connection() || !d->get_connection()->is_secure());
     if (!d->get_user() || version < SUPLA_SUPLAN_MIN_PROTO_VERSION ||
         !d->is_suplan_peer_ready() || insecure_result) {
@@ -68,11 +69,6 @@ class supla_ch_suplan_peer_calls
             SUPLA_SUPLAN_ACCESS_STATUS_INVALID,
             rd->data.ds_ensure_suplan_resource_access->DeliveryMode};
         sent = srpc_sd_async_ensure_suplan_resource_access_result(
-                   srpc->get_srpc(), &result) > 0;
-      } else if (id == SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_SHARE) {
-        TSD_SuplaEnsureResourceShareResult result = {
-            SUPLA_SUPLAN_RESULT_NOT_AUTHORIZED};
-        sent = srpc_sd_async_ensure_suplan_resource_share_result(
                    srpc->get_srpc(), &result) > 0;
       }
       if (!sent) d->terminate();
@@ -95,15 +91,9 @@ class supla_ch_suplan_peer_calls
                       srpc->get_srpc(), &result) > 0;
       srpc->unlock();
       if (!sent) d->terminate();
-    } else if (id == SUPLA_DS_CALL_ENSURE_SUPLAN_RESOURCE_SHARE &&
-               rd->data.ds_ensure_suplan_resource_share) {
-      auto result = p->grants()->ensure_share(
-          d->get_id(), *rd->data.ds_ensure_suplan_resource_share);
-      srpc->lock();
-      bool sent = srpc_sd_async_ensure_suplan_resource_share_result(
-                      srpc->get_srpc(), &result) > 0;
-      srpc->unlock();
-      if (!sent) d->terminate();
+    } else if (id == SUPLA_DS_CALL_SET_SUPLAN_RESOURCE_BINDINGS_RESULT) {
+      p->on_bindings(d->get_id(), rd->data.ds_set_suplan_resource_bindings_result,
+                     d->get_connection()->get_session_id());
     }
   }
 };
