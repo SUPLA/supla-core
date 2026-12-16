@@ -828,6 +828,9 @@ TEST_F(ProtoTest, weeklyScheduleProgramModeTypes) {
                 SUPLA_CHANNELFNC_HVAC_THERMOSTAT),
             SUPLA_WEEKLY_SCHEDULE_PROGRAM_MODE_TYPE_HVAC);
   EXPECT_EQ(supla_weekly_schedule_get_program_mode_type(
+                SUPLA_CHANNELFNC_HVAC_THERMOSTAT_DIFFERENTIAL),
+            SUPLA_WEEKLY_SCHEDULE_PROGRAM_MODE_TYPE_HVAC);
+  EXPECT_EQ(supla_weekly_schedule_get_program_mode_type(
                 SUPLA_CHANNELFNC_LIGHTSWITCH),
             SUPLA_WEEKLY_SCHEDULE_PROGRAM_MODE_TYPE_RELAY);
   EXPECT_EQ(supla_weekly_schedule_get_program_mode_type(

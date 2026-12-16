@@ -49,11 +49,14 @@
 extern "C" {
 #endif
 
-#if SUPLA_SRPC_PACKET_LOG_ENABLED && !defined(SUPLA_DISABLE_LOGS) && \
-    (defined(SUPLA_DEVICE) || defined(ESP8266) || defined(ESP32) || \
-     defined(__AVR__) || defined(ARDUINO_ARCH_ESP8266) || \
-     defined(ARDUINO_ARCH_ESP32) || defined(ARDUINO_ARCH_AVR))
+// Keep the device ABI independent of logging flags in C and C++.
+#if defined(SUPLA_DEVICE) || defined(ESP8266) || defined(ESP32) || \
+    defined(__AVR__) || defined(ARDUINO_ARCH_ESP8266) || \
+    defined(ARDUINO_ARCH_ESP32) || defined(ARDUINO_ARCH_AVR)
+#define SRPC_HAS_PACKET_LOG_FIELDS
+#if SUPLA_SRPC_PACKET_LOG_ENABLED && !defined(SUPLA_DISABLE_LOGS)
 #define SRPC_WITH_PACKET_LOG_HOOKS
+#endif
 #endif
 
 typedef _supla_int_t (*_func_srpc_DataRW)(void *buf, _supla_int_t count,
@@ -64,7 +67,7 @@ typedef void (*_func_srpc_event_OnRemoteCallReceived)(
 typedef void (*_func_srpc_event_BeforeCall)(void *_srpc,
                                             unsigned _supla_int_t call_id,
                                             void *user_params);
-#ifdef SRPC_WITH_PACKET_LOG_HOOKS
+#ifdef SRPC_HAS_PACKET_LOG_FIELDS
 typedef void (*_func_srpc_event_OnPacketSent)(
     void *_srpc,
     unsigned _supla_int_t call_id,
@@ -102,7 +105,7 @@ typedef struct {
   _func_srpc_event_OnRemoteCallReceived on_remote_call_received;
   _func_srpc_event_OnVersionError on_version_error;
   _func_srpc_event_BeforeCall before_async_call;
-#ifdef SRPC_WITH_PACKET_LOG_HOOKS
+#ifdef SRPC_HAS_PACKET_LOG_FIELDS
   _func_srpc_event_OnPacketSent on_packet_sent;
   _func_srpc_event_OnPacketReceived on_packet_received;
 #endif
@@ -230,8 +233,10 @@ union TsrpcDataPacketData {
       *ds_set_suplan_destination_association_result;
   TDS_SuplaEnsureResourceAccess *ds_ensure_suplan_resource_access;
   TSD_SuplaEnsureResourceAccessResult *sd_ensure_suplan_resource_access_result;
-  TSD_SuplaSetSuplanResourceBindings *sd_set_suplan_resource_bindings;
-  TDS_SuplaSetSuplanResourceBindingsResult *ds_set_suplan_resource_bindings_result;
+  // Validated wire prefix followed by exactly BindingCount entries.
+  unsigned char *sd_set_suplan_resource_bindings;
+  TDS_SuplaSetSuplanResourceBindingsResult
+      *ds_set_suplan_resource_bindings_result;
   TSD_SuplaRemoteChannelState *sd_remote_channel_state;
 };
 

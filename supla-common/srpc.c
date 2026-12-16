@@ -1311,19 +1311,19 @@ char SRPC_ICACHE_FLASH srpc_getdata(void *_srpc, TsrpcReceivedData *rd,
         }
         break;
 
-      case SUPLA_SD_CALL_SET_SUPLAN_RESOURCE_BINDINGS:
-        {
-          const TSD_SuplaSetSuplanResourceBindings *data =
-              (const TSD_SuplaSetSuplanResourceBindings *)srpc->sdp.data;
-          if (srpc->sdp.data_size < offsetof(TSD_SuplaSetSuplanResourceBindings, Bindings) ||
-              data->BindingCount > SUPLA_SUPLAN_MAX_BINDINGS ||
-              srpc->sdp.data_size != offsetof(TSD_SuplaSetSuplanResourceBindings, Bindings) +
-                  data->BindingCount * sizeof(data->Bindings[0])) break;
-          rd->data.sd_set_suplan_resource_bindings =
-              (TSD_SuplaSetSuplanResourceBindings *)calloc(
-                  1, sizeof(TSD_SuplaSetSuplanResourceBindings));
-        }
+      case SUPLA_SD_CALL_SET_SUPLAN_RESOURCE_BINDINGS: {
+        const size_t header =
+            offsetof(TSD_SuplaSetSuplanResourceBindings, Bindings);
+        if (srpc->sdp.data_size < header) break;
+        const unsigned char count = (unsigned char)srpc->sdp.data[
+            offsetof(TSD_SuplaSetSuplanResourceBindings, BindingCount)];
+        if (count > SUPLA_SUPLAN_MAX_BINDINGS ||
+            srpc->sdp.data_size !=
+                header + count * sizeof(TSuplaSuplanResourceBinding)) break;
+        rd->data.sd_set_suplan_resource_bindings =
+            (unsigned char *)malloc(srpc->sdp.data_size);
         break;
+      }
 
       case SUPLA_DS_CALL_SET_SUPLAN_RESOURCE_BINDINGS_RESULT:
         if (srpc->sdp.data_size ==
@@ -2764,10 +2764,10 @@ _supla_int_t SRPC_ICACHE_FLASH srpc_sd_async_set_suplan_resource_bindings(
     return 0;
   }
 
-  return srpc_async_call(_srpc, SUPLA_SD_CALL_SET_SUPLAN_RESOURCE_BINDINGS,
-                         (char *)data,
-                         offsetof(TSD_SuplaSetSuplanResourceBindings, Bindings) +
-                             data->BindingCount * sizeof(data->Bindings[0]));
+  return srpc_async_call(
+      _srpc, SUPLA_SD_CALL_SET_SUPLAN_RESOURCE_BINDINGS, (char *)data,
+      offsetof(TSD_SuplaSetSuplanResourceBindings, Bindings) +
+          data->BindingCount * sizeof(data->Bindings[0]));
 }
 
 _supla_int_t SRPC_ICACHE_FLASH
