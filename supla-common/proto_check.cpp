@@ -211,6 +211,14 @@ static_assert(sizeof(TChannelConfig_RollerShutter) == 44);
 static_assert(sizeof(TChannelConfig_RollerShutter) <=
               (unsigned int)SUPLA_CHANNEL_CONFIG_MAXSIZE);
 static_assert(sizeof(TChannelConfig_ActionTrigger) == 16);
+static_assert(offsetof(TChannelConfig_ActionTrigger,
+                      TemporaryUnlockDurationSec) == 4);
+static_assert(offsetof(TChannelConfig_ActionTrigger,
+                      TemporaryUnlockSensorEdge) == 8);
+static_assert(offsetof(TChannelConfig_ActionTrigger,
+                      TemporaryUnlockSensorChannelId) == 9);
+static_assert(offsetof(TChannelConfig_ActionTrigger, Reserved) == 13);
+static_assert(sizeof(TWeeklyScheduleProgram) == 5);
 static_assert(sizeof(TChannelConfig_ActionTrigger) <=
               (unsigned int)SUPLA_CHANNEL_CONFIG_MAXSIZE);
 static_assert((unsigned int)539 == sizeof(TSDS_SetDeviceConfig));
@@ -257,6 +265,8 @@ static_assert((unsigned int)13 == sizeof(TSC_ActionExecutionResult));
 static_assert((unsigned int)16 == sizeof(TAction_ShadingSystem_Parameters));
 static_assert((unsigned int)16 == sizeof(TAction_RGBW_Parameters));
 static_assert((unsigned int)16 == sizeof(TAction_AT_Parameters));
+static_assert(offsetof(TAction_AT_Parameters, DurationSec) == 1);
+static_assert(offsetof(TAction_AT_Parameters, Reserved) == 5);
 static_assert((unsigned int)16 == sizeof(TAction_Relay_Parameters));
 static_assert(sizeof(TAction_ShadingSystem_Parameters) <=
               (unsigned int)SUPLA_ACTION_PARAM_MAXSIZE);
@@ -365,4 +375,32 @@ static_assert((unsigned int)10202 == sizeof(TSC_SuplaChannelExtendedValuePack));
 static_assert(sizeof(TChannelAndTimerState_ExtendedValue) <=
               (unsigned int)SUPLA_CHANNELEXTENDEDVALUE_SIZE);
 static_assert(sizeof(TSC_GetChannelValueResult) == 1055);
+#endif
+
+// SupLAN public v1 frozen wire sizes.
+static_assert(sizeof(TSuplaSuplanPeerContext) == 27);
+static_assert(sizeof(TSuplaSuplanResource) == 5);
+static_assert(sizeof(TSuplaSuplanAclEntry) == 6);
+static_assert(sizeof(TSD_SuplaDeviceIdentities) == 520);
+static_assert(sizeof(TDS_SuplaDeviceIdentitiesResult) == 5);
+static_assert(sizeof(TSDS_SuplaSetSuplanSourceAssociation) == 568);
+static_assert(sizeof(TDS_SuplaSetSuplanSourceAssociationResult) == 65);
+static_assert(sizeof(TSDS_SuplaSetSuplanDestinationAssociation) == 600);
+static_assert(sizeof(TDS_SuplaSetSuplanDestinationAssociationResult) == 32);
+static_assert(sizeof(TDS_SuplaEnsureResourceAccess) == 8);
+static_assert(offsetof(TDS_SuplaEnsureResourceAccess, DeliveryMode) == 6);
+static_assert(offsetof(TDS_SuplaEnsureResourceAccess, Flags) == 7);
+static_assert(sizeof(TSD_SuplaEnsureResourceAccessResult) == 3);
+static_assert(offsetof(TSD_SuplaEnsureResourceAccessResult, DeliveryMode) == 2);
+static_assert(sizeof(TSD_SuplaRemoteChannelState) == 40);
+static_assert(offsetof(TSD_SuplaRemoteChannelState, Channel) == 4);
+static_assert(sizeof(TSD_SuplaSetSuplanResourceBindings) == 600);
+static_assert(sizeof(TDS_SuplaSetSuplanResourceBindingsResult) == 36);
+static_assert(offsetof(TSD_SuplaDeviceIdentities, ChannelId) == 8);
+static_assert(offsetof(TSDS_SuplaSetSuplanSourceAssociation, Acl) == 34);
+static_assert(offsetof(TSDS_SuplaSetSuplanDestinationAssociation, Resources) ==
+              66);
+#ifdef SUPLA_DEVICE
+static_assert(sizeof(TSDS_SuplaSetSuplanDestinationAssociation) ==
+              SUPLA_MAX_DATA_SIZE);
 #endif

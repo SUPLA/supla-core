@@ -32,7 +32,6 @@ class GoogleHomeSyncRequestTest : public AsyncTaskTest {
  protected:
   GoogleHomeCredentialsMock credentials;
   CurlAdapterMock *curlAdapter;
-  CurlAdapterMock *tokenProviderCurlAdapter;
   AccessTokenProviderMock *tokenProvider;
 
  public:
