@@ -886,6 +886,55 @@ TEST_F(SupLanHvacIntegrationTest,
   }
 }
 
+TEST_F(SupLanHvacIntegrationTest, ActionTriggerLocalSensorRoundTrip) {
+  const auto sensor =
+      add_channel(destination, 242, SUPLA_CHANNELTYPE_BINARYSENSOR,
+                  SUPLA_CHANNELFNC_OPENINGSENSOR_WINDOW);
+  query("UPDATE supla_dev_channel SET type=" +
+        std::to_string(SUPLA_CHANNELTYPE_ACTIONTRIGGER) +
+        ",func=" + std::to_string(SUPLA_CHANNELFNC_ACTIONTRIGGER) +
+        ",flags=" +
+        std::to_string(SUPLA_CHANNEL_FLAG_BUTTON_TEMPORARY_UNLOCK_SUPPORTED) +
+        ",properties='{\"actionTriggerCapabilities\":[\"HOLD\"]}',"
+        "user_config='{\"actions\":{\"HOLD\":{}}}' WHERE id=" +
+        std::to_string(hvac));
+
+  auto upload = [&](int id, unsigned duration, int expected) {
+    with_destination([&](supla_device_channel *channel) {
+      TChannelConfig_ActionTrigger wire = {};
+      wire.TemporaryUnlockDurationSec = duration;
+      wire.TemporaryUnlockSensorChannelId = id;
+      EXPECT_EQ(expected, channel->set_user_config(
+                              SUPLA_CONFIG_TYPE_DEFAULT, sizeof(wire),
+                              reinterpret_cast<char *>(&wire)));
+    });
+  };
+  auto read = [&](unsigned size, unsigned duration, int id) {
+    with_destination([&](supla_device_channel *channel) {
+      TSD_ChannelConfig cfg = {};
+      ASSERT_TRUE(channel->get_config(&cfg, SUPLA_CONFIG_TYPE_DEFAULT, 0));
+      ASSERT_EQ(size, cfg.ConfigSize);
+      auto wire = reinterpret_cast<TChannelConfig_ActionTrigger *>(cfg.Config);
+      EXPECT_EQ(SUPLA_ACTION_CAP_HOLD, wire->ActiveActions);
+      EXPECT_EQ(duration, wire->TemporaryUnlockDurationSec);
+      EXPECT_EQ(id, wire->TemporaryUnlockSensorChannelId);
+    });
+  };
+  read(4, 0, 0);
+  upload(sensor, 123, SUPLA_CONFIG_RESULT_TRUE);
+  EXPECT_EQ(242, scalar("SELECT JSON_VALUE(user_config,"
+                        "'$.temporaryUnlockSensorChannelNo') "
+                        "FROM supla_dev_channel WHERE id=" +
+                        std::to_string(hvac)));
+  read(16, 123, sensor);
+  for (int id : {static_cast<int>(other_resource), -1, 2147483647}) {
+    upload(id, 456, SUPLA_CONFIG_RESULT_FALSE);
+    read(16, 123, sensor);
+  }
+  upload(0, 0, SUPLA_CONFIG_RESULT_TRUE);
+  read(16, 0, 0);
+}
+
 TEST_F(SupLanHvacIntegrationTest, DeviceFlagSelectsAllSixIdsOrNumbers) {
   uint32_t binary =
       add_channel(destination, 242, SUPLA_CHANNELTYPE_BINARYSENSOR,

@@ -185,7 +185,7 @@ void supla_abstract_common_channel_properties::resolve_sensor_identifiers(
 void supla_abstract_common_channel_properties::get_config(
     char *config, unsigned _supla_int16_t *config_size,
     unsigned char config_type, unsigned _supla_int_t flags,
-    channel_reference_encoding encoding) {
+    channel_reference_encoding encoding, bool for_device) {
   *config_size = 0;
 
   if (flags != 0) {
@@ -356,9 +356,13 @@ void supla_abstract_common_channel_properties::get_config(
       if (extended_config &&
           (get_flags() &
            SUPLA_CHANNEL_FLAG_BUTTON_TEMPORARY_UNLOCK_SUPPORTED)) {
-        at_config.get_config(cfg);
+        const bool has_temporary_unlock_config = at_config.get_config(cfg);
+        if (for_device && !has_temporary_unlock_config) {
+          *config_size = sizeof(unsigned _supla_int_t);
+        }
 
-        if (encoding == channel_reference_encoding::server_channel_id &&
+        if (has_temporary_unlock_config &&
+            encoding == channel_reference_encoding::server_channel_id &&
             cfg->TemporaryUnlockSensorIsSet) {
           cfg->TemporaryUnlockSensorChannelId =
               get_channel_id(cfg->TemporaryUnlockSensorChannelNo);
@@ -506,8 +510,25 @@ int supla_abstract_common_channel_properties::set_user_config(
              config_size == sizeof(TChannelConfig_ActionTrigger) &&
              (get_flags() &
               SUPLA_CHANNEL_FLAG_BUTTON_TEMPORARY_UNLOCK_SUPPORTED)) {
-    TChannelConfig_ActionTrigger *at =
-        (TChannelConfig_ActionTrigger *)config;
+    auto *at = reinterpret_cast<TChannelConfig_ActionTrigger *>(config);
+    if (device_reference_encoding() ==
+        channel_reference_encoding::server_channel_id) {
+      const int id = at->TemporaryUnlockSensorChannelId;
+      if (id < 0) return SUPLA_CONFIG_RESULT_FALSE;
+      if (id) {
+        // Only local channel numbers can be stored in the AT configuration.
+        at->TemporaryUnlockSensorChannelId = 0;
+        for_each(false, [&](supla_abstract_common_channel_properties *props,
+                            bool *will_continue) {
+          if (props->get_id() == id) {
+            at->TemporaryUnlockSensorIsSet = 1;
+            at->TemporaryUnlockSensorChannelNo = props->get_channel_number();
+            *will_continue = false;
+          }
+        });
+        if (!at->TemporaryUnlockSensorIsSet) return SUPLA_CONFIG_RESULT_FALSE;
+      }
+    }
 
     action_trigger_config *at_config = new action_trigger_config();
     if (at_config->set_config(at)) {

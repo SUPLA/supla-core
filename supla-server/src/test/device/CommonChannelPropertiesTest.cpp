@@ -110,6 +110,42 @@ TEST_F(CommonChannelPropertiesTest, actionTriggerConfigForProtocol29) {
   EXPECT_EQ(config->TemporaryUnlockSensorChannelNo, 7);
 }
 
+TEST_F(CommonChannelPropertiesTest, actionTriggerMissingAndDisabledUnlock) {
+  CommonChannelPropertiesMock mock;
+  EXPECT_CALL(mock, get_func)
+      .WillRepeatedly(Return(SUPLA_CHANNELFNC_ACTIONTRIGGER));
+  EXPECT_CALL(mock, get_type)
+      .WillRepeatedly(Return(SUPLA_CHANNELTYPE_ACTIONTRIGGER));
+  EXPECT_CALL(mock, get_flags)
+      .WillRepeatedly(Return(
+          SUPLA_CHANNEL_FLAG_BUTTON_TEMPORARY_UNLOCK_SUPPORTED));
+  EXPECT_CALL(mock, get_protocol_version).WillRepeatedly(Return(29));
+
+  for (bool saved : {false, true}) {
+    for (bool device : {false, true}) {
+      auto json = create_action_trigger_config();
+      json->set_user_config(saved ? R"({"actions":{"HOLD":{}},)"
+                                    R"("temporaryUnlockDurationSec":0,)"
+                                    R"("temporaryUnlockSensorEdge":0})"
+                                  : R"({"actions":{"HOLD":{}}})");
+      EXPECT_CALL(mock, get_json_config).WillOnce(Return(json));
+      char raw[SUPLA_CHANNEL_CONFIG_MAXSIZE] = {};
+      unsigned _supla_int16_t size = 0;
+      mock.get_config(raw, &size, SUPLA_CONFIG_TYPE_DEFAULT, 0,
+                      device ? channel_reference_encoding::device_channel_number
+                             : channel_reference_encoding::server_channel_id,
+                      device);
+      auto cfg = reinterpret_cast<TChannelConfig_ActionTrigger *>(raw);
+      EXPECT_EQ(device && !saved ? sizeof(cfg->ActiveActions) : sizeof(*cfg),
+                size);
+      EXPECT_EQ(SUPLA_ACTION_CAP_HOLD, cfg->ActiveActions);
+      EXPECT_EQ(0U, cfg->TemporaryUnlockDurationSec);
+      EXPECT_EQ(SUPLA_AT_SENSOR_EDGE_NONE, cfg->TemporaryUnlockSensorEdge);
+      EXPECT_EQ(0, cfg->TemporaryUnlockSensorChannelId);
+    }
+  }
+}
+
 TEST_F(CommonChannelPropertiesTest, actionTriggerResolvesSensorChannelId) {
   CommonChannelPropertiesMock mock;
   EXPECT_CALL(mock, get_func)

@@ -502,7 +502,7 @@ bool supla_device_channel::get_config(TSD_ChannelConfig *config,
   std::lock_guard<supla_device_channel> guard(*this);
   supla_abstract_common_channel_properties::get_config(
       config->Config, &config->ConfigSize, config_type, flags,
-      device_reference_encoding());
+      device_reference_encoding(), true);
 
   if (get_type() == SUPLA_CHANNELTYPE_HVAC &&
       config_type == SUPLA_CONFIG_TYPE_DEFAULT && !config->ConfigSize) {
