@@ -21,6 +21,7 @@
 #include <memory>
 
 #include "device/device.h"
+#include "suplan/server_peer_transport.h"
 #include "user/user.h"
 #include "user/userdevices.h"
 
@@ -36,6 +37,11 @@ void supla_on_device_config_changed_command::on_device_config_changed(
   if (!user) {
     return;
   }
+
+  // Cloud publishes manual ACL decisions through this existing command.
+  auto peers = user->get_suplan_peers();
+  peers->stream_access_changed();
+  peers->drain_changes();
 
   shared_ptr<supla_device> device = user->get_devices()->get(device_id);
   if (device) {
