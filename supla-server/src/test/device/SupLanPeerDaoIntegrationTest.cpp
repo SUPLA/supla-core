@@ -1541,10 +1541,8 @@ class SupLanHvacWireIntegrationTest : public SupLanHvacIntegrationTest {
 
   void TearDown() override {
     close_connection();
-    // The real IPC handler also schedules delayed voice-assistant work. Its
-    // credentials belong to this runtime user, which cleanup destroys below.
-    // Remove only this fixture's requests; keep the global pool usable by
-    // subsequent suites.
+    // Cancel this user's delayed voice-assistant work before freeing its
+    // credentials. Keep the global task pool available to other fixtures.
     supla_alexa_discover_request_search_condition alexa(99126);
     supla_google_home_sync_search_condition google(99126);
     auto queue = supla_asynctask_queue::global_instance();
@@ -1552,6 +1550,8 @@ class SupLanHvacWireIntegrationTest : public SupLanHvacIntegrationTest {
     queue->cancel_tasks(&google);
     EXPECT_EQ(0u, queue->get_task_count(&alexa));
     EXPECT_EQ(0u, queue->get_task_count(&google));
+    // SetUp recreates the DB, so its peer IDs can be reused by the next test.
+    delete supla_user::find(99126, false);
     supla_connection::cleanup();
   }
 
@@ -2747,15 +2747,23 @@ TEST_F(SupLanHvacWireIntegrationTest,
   ASSERT_EQ(resource, first.Resources[0].ResourceId);
   ASSERT_EQ(0, first.PeerKeySize);
   auto wait_for_watchdog = [&] {
+    constexpr auto timeout = std::chrono::milliseconds(19000);
     auto started = std::chrono::steady_clock::now();
     TSuplaDataPacket packet{};
     EXPECT_FALSE(
-        receive_packet(&packet, 19000));  // EOF, never an identical retry.
+        receive_packet(&packet, timeout.count()));  // EOF, never a retry.
+    // TLS close_notify can arrive before the socket reports TCP EOF.
+    const auto remaining =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            started + timeout - std::chrono::steady_clock::now());
+    ASSERT_GT(remaining.count(), 0);
+    pollfd fd = {client, POLLIN, 0};
+    ASSERT_EQ(1, poll(&fd, 1, remaining.count()));
     char byte;
     EXPECT_EQ(0, recv(client, &byte, 1, MSG_PEEK | MSG_DONTWAIT));
     auto elapsed = std::chrono::steady_clock::now() - started;
     EXPECT_GE(elapsed, std::chrono::seconds(13));
-    EXPECT_LT(elapsed, std::chrono::seconds(19));
+    EXPECT_LT(elapsed, timeout);
   };
   // No packet/ping drives the deadline; the own connection wait does.
   wait_for_watchdog();
@@ -4809,19 +4817,18 @@ TEST_F(SupLanHvacWireIntegrationTest,
     ASSERT_TRUE(trusted.changed_pairs(0, 64, &markers));
     ASSERT_EQ(2u, markers.size());
     const auto failed_id = markers.front().first;
-    unsigned loads = 0;
     bool injected = false;
     {
       Sql004Probe probe;
       probe.fail_execute = [&](const std::string &sql) {
-        if (sql.find("canonical_acl FROM supla_suplan_peer_state") !=
-            std::string::npos)
-          ++loads;
+        const bool state_load =
+            sql.find("canonical_acl,") != std::string::npos &&
+            sql.find(" FROM supla_suplan_peer_state WHERE ") !=
+                std::string::npos;
         bool fail =
             !injected &&
             ((failure == 0 && sql.find("SELECT COALESCE(MAX(id),0)") == 0) ||
-             (failure == 1 && loads == 1 &&
-              sql.find("canonical_acl FROM") != std::string::npos) ||
+             (failure == 1 && state_load) ||
              (failure == 2 && sql.find("CALL supla_suplan_changed_ack(") == 0));
         if (fail) injected = true;
         return fail;

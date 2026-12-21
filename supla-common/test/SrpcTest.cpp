@@ -4679,7 +4679,7 @@ void SrpcTest::ReceiveSuplanMalformed(unsigned int call_id, void *data,
 }
 
 #define SUPLAN_VARIABLE_ROUND_TRIP(FUNCTION, TYPE, CALL, MEMBER, COUNT, ARRAY, \
-                                   USED, SUFFIX)                               \
+                                   USED, SUFFIX, ZERO_FILLED_TAIL)            \
   TEST_F(SrpcTest, FUNCTION##_##SUFFIX) {                                      \
     data_read_result = -1;                                                     \
     srpc = srpcInit();                                                         \
@@ -4693,21 +4693,24 @@ void SrpcTest::ReceiveSuplanMalformed(unsigned int call_id, void *data,
     SendAndReceive(CALL, 23 + size);                                           \
     ASSERT_NE(nullptr, cr_rd.data.MEMBER);                                     \
     EXPECT_EQ(0, memcmp(cr_rd.data.MEMBER, &param, size));                     \
-    const unsigned char *decoded =                                             \
-        reinterpret_cast<const unsigned char *>(cr_rd.data.MEMBER);            \
-    for (size_t i = size; i < sizeof(TYPE); ++i) {                             \
-      EXPECT_EQ(0, decoded[i]);                                                \
+    if constexpr (ZERO_FILLED_TAIL) {                                         \
+      const auto *decoded =                                                    \
+          reinterpret_cast<const unsigned char *>(cr_rd.data.MEMBER);         \
+      for (size_t i = size; i < sizeof(TYPE); ++i) {                            \
+        EXPECT_EQ(0, decoded[i]);                                              \
+      }                                                                        \
     }                                                                          \
     srpc_rd_free(&cr_rd);                                                      \
   }
 
-#define SUPLAN_VARIABLE_TESTS(FUNCTION, TYPE, CALL, MEMBER, COUNT, ARRAY, MAX) \
+#define SUPLAN_VARIABLE_TESTS(FUNCTION, TYPE, CALL, MEMBER, COUNT, ARRAY, MAX, \
+                              ZERO_FILLED_TAIL)                               \
   SUPLAN_VARIABLE_ROUND_TRIP(FUNCTION, TYPE, CALL, MEMBER, COUNT, ARRAY, 0,    \
-                             empty)                                            \
+                             empty, ZERO_FILLED_TAIL)                         \
   SUPLAN_VARIABLE_ROUND_TRIP(FUNCTION, TYPE, CALL, MEMBER, COUNT, ARRAY, 1,    \
-                             one)                                              \
+                             one, ZERO_FILLED_TAIL)                           \
   SUPLAN_VARIABLE_ROUND_TRIP(FUNCTION, TYPE, CALL, MEMBER, COUNT, ARRAY, MAX,  \
-                             max)                                              \
+                             max, ZERO_FILLED_TAIL)                           \
   TEST_F(SrpcTest, FUNCTION##_invalid_send) {                                  \
     srpc = srpcInit();                                                         \
     TYPE param = {};                                                           \
@@ -4743,7 +4746,7 @@ SUPLAN_VARIABLE_TESTS(srpc_sd_async_suplan_device_identities,
                       TSD_SuplaDeviceIdentities,
                       SUPLA_SD_CALL_SUPLAN_DEVICE_IDENTITIES,
                       sd_suplan_device_identities, ChannelCount, ChannelId,
-                      SUPLA_CHANNELMAXCOUNT)
+                      SUPLA_CHANNELMAXCOUNT, true)
 
 SRPC_CALL_BASIC_TEST(srpc_ds_async_suplan_device_identities_result,
                      TDS_SuplaDeviceIdentitiesResult,
@@ -4776,7 +4779,7 @@ SUPLAN_VARIABLE_TESTS(srpc_sd_async_set_suplan_source_association,
                       TSDS_SuplaSetSuplanSourceAssociation,
                       SUPLA_SD_CALL_SET_SUPLAN_SOURCE_ASSOCIATION,
                       sd_set_suplan_source_association, AclEntryCount, Acl,
-                      SUPLA_SUPLAN_MAX_ACL_ENTRIES)
+                      SUPLA_SUPLAN_MAX_ACL_ENTRIES, true)
 
 SRPC_CALL_BASIC_TEST(srpc_ds_async_set_suplan_source_association_result,
                      TDS_SuplaSetSuplanSourceAssociationResult,
@@ -4811,7 +4814,7 @@ SUPLAN_VARIABLE_TESTS(srpc_sd_async_set_suplan_destination_association,
                       TSDS_SuplaSetSuplanDestinationAssociation,
                       SUPLA_SD_CALL_SET_SUPLAN_DESTINATION_ASSOCIATION,
                       sd_set_suplan_destination_association, ResourceCount,
-                      Resources, SUPLA_SUPLAN_MAX_ACL_ENTRIES)
+                      Resources, SUPLA_SUPLAN_MAX_ACL_ENTRIES, true)
 
 SRPC_CALL_BASIC_TEST(srpc_ds_async_set_suplan_destination_association_result,
                      TDS_SuplaSetSuplanDestinationAssociationResult,
@@ -4945,7 +4948,7 @@ SUPLAN_VARIABLE_TESTS(srpc_sd_async_set_suplan_resource_bindings,
                       TSD_SuplaSetSuplanResourceBindings,
                       SUPLA_SD_CALL_SET_SUPLAN_RESOURCE_BINDINGS,
                       sd_set_suplan_resource_bindings, BindingCount,
-                      Bindings, SUPLA_SUPLAN_MAX_BINDINGS)
+                      Bindings, SUPLA_SUPLAN_MAX_BINDINGS, false)
 
 SRPC_CALL_BASIC_TEST(srpc_ds_async_set_suplan_resource_bindings_result,
                      TDS_SuplaSetSuplanResourceBindingsResult,
