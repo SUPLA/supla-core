@@ -64,7 +64,8 @@ class supla_abstract_common_channel_properties {
 
   void get_config(char *config, unsigned _supla_int16_t *config_size,
                   unsigned char config_type, unsigned _supla_int_t flags,
-                  channel_reference_encoding encoding);
+                  channel_reference_encoding encoding,
+                  bool for_device = false);
 
  public:
   unsigned char get_relation_protocol_version() {
