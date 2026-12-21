@@ -78,7 +78,8 @@ bool peer_dao::read(const std::string &where, association_t *a, bool lock) {
       "acl_revision,provisioned_root_epoch,provisioned_peer_generation,"
       "source_empty_acked,destination_empty_acked,source_removed,destination_"
       "removed,IF(dirty,change_revision,0),"
-      "canonical_acl,change_revision,canonical_bindings FROM supla_suplan_peer_state WHERE " +
+      "canonical_acl,change_revision,canonical_bindings "
+      "FROM supla_suplan_peer_state WHERE " +
       scope() + " AND " + where + (lock ? " FOR UPDATE" : "");
   MYSQL_STMT *stmt = nullptr;
   if (!dba.stmt_execute(reinterpret_cast<void **>(&stmt), sql.c_str(), nullptr,

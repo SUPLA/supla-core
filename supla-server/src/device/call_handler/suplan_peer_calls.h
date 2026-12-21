@@ -92,8 +92,9 @@ class supla_ch_suplan_peer_calls
       srpc->unlock();
       if (!sent) d->terminate();
     } else if (id == SUPLA_DS_CALL_SET_SUPLAN_RESOURCE_BINDINGS_RESULT) {
-      p->on_bindings(d->get_id(), rd->data.ds_set_suplan_resource_bindings_result,
-                     d->get_connection()->get_session_id());
+      p->on_bindings(
+          d->get_id(), rd->data.ds_set_suplan_resource_bindings_result,
+          d->get_connection()->get_session_id());
     }
   }
 };
