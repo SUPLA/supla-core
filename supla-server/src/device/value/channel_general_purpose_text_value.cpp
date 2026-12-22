@@ -20,8 +20,6 @@
 
 #include <string.h>
 
-#include <string>
-
 #include "proto.h"
 
 supla_channel_general_purpose_text_value::
@@ -38,21 +36,24 @@ supla_abstract_channel_value *supla_channel_general_purpose_text_value::copy(
   return new supla_channel_general_purpose_text_value(raw_value);
 }
 
-bool supla_channel_general_purpose_text_value::get_vbt_text_value(
-    _vbt_var_name_e var_name, std::string *value) {
+bool supla_channel_general_purpose_text_value::get_vbt_value(
+    _vbt_var_name_e var_name, double *value) {
   if (var_name != var_name_none || !value) {
     return false;
   }
 
-  *value = std::string(raw_value, strnlen(raw_value, SUPLA_CHANNELVALUE_SIZE));
+  _supla_int64_t sequence = 0;
+  memcpy(&sequence, raw_value, sizeof(sequence));
+  *value = static_cast<double>(sequence);
   return true;
 }
 
 nlohmann::json supla_channel_general_purpose_text_value::get_template_data(
     void) {
   nlohmann::json result = supla_vbt_value::get_template_data();
-  std::string value(raw_value, strnlen(raw_value, SUPLA_CHANNELVALUE_SIZE));
-  result["value"] = value;
+  _supla_int64_t sequence = 0;
+  memcpy(&sequence, raw_value, sizeof(sequence));
+  result["value"] = sequence;
   return result;
 }
 

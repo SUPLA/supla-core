@@ -19,8 +19,6 @@
 #ifndef CHANNEL_GENERAL_PURPOSE_TEXT_VALUE_H_
 #define CHANNEL_GENERAL_PURPOSE_TEXT_VALUE_H_
 
-#include <string>
-
 #include "device/value/abstract_channel_value.h"
 
 class supla_channel_general_purpose_text_value
@@ -30,8 +28,7 @@ class supla_channel_general_purpose_text_value
   explicit supla_channel_general_purpose_text_value(
       const char raw_value[SUPLA_CHANNELVALUE_SIZE]);
   virtual supla_abstract_channel_value *copy(void) const;  // NOLINT
-  bool get_vbt_text_value(_vbt_var_name_e var_name,
-                          std::string *value) override;
+  bool get_vbt_value(_vbt_var_name_e var_name, double *value) override;
   nlohmann::json get_template_data(void) override;
   static bool is_function_supported(int func);
 };

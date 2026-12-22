@@ -55,6 +55,8 @@ supla_mqtt_abstract_state_message_provider::
   this->channel_flags = 0;
   this->channel_value = nullptr;
   this->channel_extended_value = nullptr;
+  this->channel_extended_value_loaded = false;
+  this->channel_gpt_value_available = false;
   this->user_suid = nullptr;
 }
 
@@ -97,10 +99,25 @@ void supla_mqtt_abstract_state_message_provider::set_ids(int user_id,
     delete channel_extended_value;
     channel_extended_value = nullptr;
   }
+
+  channel_extended_value_loaded = false;
+  channel_gpt_value_available = false;
+  channel_gpt_text_value.clear();
 }
 
 void supla_mqtt_abstract_state_message_provider::set_channel_function_and_flags(
     int channel_function, unsigned _supla_int64_t channel_flags) {
+  if (this->channel_function != channel_function) {
+    if (channel_extended_value) {
+      delete channel_extended_value;
+      channel_extended_value = nullptr;
+    }
+
+    channel_extended_value_loaded = false;
+    channel_gpt_value_available = false;
+    channel_gpt_text_value.clear();
+  }
+
   this->channel_function = channel_function;
 
   this->channel_flags = channel_flags;
@@ -1144,22 +1161,43 @@ bool supla_mqtt_abstract_state_message_provider::get_gpm_message_at_index(
 bool supla_mqtt_abstract_state_message_provider::get_gpt_message_at_index(
     unsigned short index, const char *topic_prefix, char **topic_name,
     void **message, size_t *message_size) {
-  if (index == 1) {
-    if (channel_extended_value == nullptr) {
+  /*
+   * GPT MQTT contract: non-empty state/value payloads remain raw UTF-8. A
+   * retained zero-byte state/value clears the retained message, so consumers
+   * must also subscribe to state/value_available: true means valid text,
+   * including empty text; false means missing or invalid text. state/connected
+   * remains the offline indicator. Home Assistant uses both availability
+   * topics; with empty text it is available but has no retained state payload,
+   * so its state may appear unknown until a non-empty value is published.
+   */
+  if (index == 1 || index == 2) {
+    if (!channel_extended_value_loaded) {
       channel_extended_value =
           _get_channel_property_getter()->get_extended_value(
               get_user_id(), get_device_id(), get_channel_id());
+      channel_extended_value_loaded = true;
+
+      supla_channel_general_purpose_text_extended_value *gpt_val =
+          dynamic_cast<supla_channel_general_purpose_text_extended_value *>(
+              channel_extended_value);
+      channel_gpt_value_available =
+          gpt_val && gpt_val->get_text(&channel_gpt_text_value);
     }
 
-    supla_channel_general_purpose_text_extended_value *gpt_val =
-        dynamic_cast<supla_channel_general_purpose_text_extended_value *>(
-            channel_extended_value);
+    if (index == 1) {
+      return create_message(
+          topic_prefix, user_suid, topic_name, message, message_size,
+          channel_gpt_value_available ? channel_gpt_text_value.c_str()
+                                      : nullptr,
+          false, "devices/%i/channels/%i/state/value", get_device_id(),
+          get_channel_id());
+    }
 
-    return create_message(
-        topic_prefix, user_suid, topic_name, message, message_size,
-        gpt_val ? gpt_val->get_text().c_str() : nullptr, false,
-        "devices/%i/channels/%i/state/value", get_device_id(),
-        get_channel_id());
+    return create_message(topic_prefix, user_suid, topic_name, message,
+                          message_size,
+                          channel_gpt_value_available ? "true" : "false", false,
+                          "devices/%i/channels/%i/state/value_available",
+                          get_device_id(), get_channel_id());
   }
 
   return false;

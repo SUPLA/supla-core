@@ -20,7 +20,6 @@
 
 #include <string.h>
 
-#include <algorithm>
 #include <string>
 
 #include "log.h"
@@ -54,41 +53,51 @@ bool supla_channel_general_purpose_text_extended_value::get_vbt_text_value(
     return false;
   }
 
-  *value = get_text();
-  return true;
+  return get_text(value);
 }
 
-nlohmann::json supla_channel_general_purpose_text_extended_value::
-get_template_data(void) {
-  nlohmann::json result = supla_abstract_channel_extended_value::
-      get_template_data();
-  result["value"] = get_text();
+nlohmann::json
+supla_channel_general_purpose_text_extended_value::get_template_data(void) {
+  nlohmann::json result =
+      supla_abstract_channel_extended_value::get_template_data();
+  std::string text;
+  if (get_text(&text)) {
+    result["value"] = text;
+  } else {
+    result["value"] = nullptr;
+  }
   return result;
 }
 
-string supla_channel_general_purpose_text_extended_value::get_text(
-    void) {
+bool supla_channel_general_purpose_text_extended_value::get_text(
+    std::string *text) {
+  if (!text) {
+    return false;
+  }
+
   TSuplaChannelExtendedValue ev = {};
-  if (!get_raw_value(&ev) || ev.size == 0) {
-    return "";
+  if (!get_raw_value(&ev)) {
+    return false;
   }
 
-  size_t size = std::min(static_cast<size_t>(ev.size), sizeof(ev.value));
-  if (size < SUPLA_GENERAL_PURPOSE_TEXT_PAYLOAD_HEADER_SIZE ||
-      ev.value[0] != 0 || ev.value[1] != 0 || ev.value[2] != 0 ||
-      ev.value[3] != 0) {
-    supla_log(LOG_WARNING, "Invalid general purpose text payload header");
-    return "";
+  const size_t size = static_cast<size_t>(ev.size);
+  const size_t max_size = SUPLA_GENERAL_PURPOSE_TEXT_PAYLOAD_HEADER_SIZE +
+                          SUPLA_GENERAL_PURPOSE_TEXT_MAX_SIZE;
+  if (ev.type != EV_TYPE_GENERAL_PURPOSE_TEXT ||
+      size < SUPLA_GENERAL_PURPOSE_TEXT_PAYLOAD_HEADER_SIZE ||
+      size > max_size) {
+    supla_log(LOG_WARNING, "Invalid general purpose text payload size or type");
+    return false;
   }
 
-  size -= SUPLA_GENERAL_PURPOSE_TEXT_PAYLOAD_HEADER_SIZE;
-  if (size > SUPLA_GENERAL_PURPOSE_TEXT_MAX_SIZE) {
-    supla_log(LOG_WARNING, "General purpose text payload exceeds its limit");
-    size = SUPLA_GENERAL_PURPOSE_TEXT_MAX_SIZE;
+  if (ev.value[0] != 0) {
+    supla_log(LOG_WARNING, "Unsupported general purpose text payload format");
+    return false;
   }
 
-  return string(ev.value + SUPLA_GENERAL_PURPOSE_TEXT_PAYLOAD_HEADER_SIZE,
-                size);
+  text->assign(ev.value + SUPLA_GENERAL_PURPOSE_TEXT_PAYLOAD_HEADER_SIZE,
+               size - SUPLA_GENERAL_PURPOSE_TEXT_PAYLOAD_HEADER_SIZE);
+  return true;
 }
 
 // static

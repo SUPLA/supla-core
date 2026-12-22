@@ -1453,4 +1453,56 @@ TEST_F(MqttChannelMessageProviderTest, generalPurposeMeter) {
   ASSERT_FALSE(dataExists(provider));
 }
 
+TEST_F(MqttChannelMessageProviderTest,
+       generalPurposeTextMetadataAndHomeAssistantDiscovery) {
+  _mqtt_db_data_row_channel_t row_channel;
+  fillChannelData(&row_channel);
+
+  row_channel.device_enabled = true;
+  row_channel.channel_id = 123;
+  row_channel.channel_type = SUPLA_CHANNELTYPE_GENERAL_PURPOSE_TEXT;
+  row_channel.channel_func = SUPLA_CHANNELFNC_GENERAL_PURPOSE_TEXT;
+  snprintf(row_channel.channel_caption, SUPLA_CHANNEL_CAPTION_MAXSIZE,
+           "My Text");
+  provider->set_data_row(&row_channel);
+
+  ASSERT_TRUE(fetchAndCompare(
+      provider, NULL, "GENERAL_PURPOSE_TEXT", false,
+      "supla/7720767494dd87196e1896c7cbab707c/devices/%i/channels/%i/type",
+      row_channel.device_id, row_channel.channel_id));
+
+  ASSERT_TRUE(fetchAndCompare(
+      provider, NULL, "GENERAL_PURPOSE_TEXT", false,
+      "supla/7720767494dd87196e1896c7cbab707c/devices/%i/channels/%i/function",
+      row_channel.device_id, row_channel.channel_id));
+
+  ASSERT_TRUE(fetchAndCompare(
+      provider, NULL, "My Text", false,
+      "supla/7720767494dd87196e1896c7cbab707c/devices/%i/channels/%i/caption",
+      row_channel.device_id, row_channel.channel_id));
+
+  ASSERT_TRUE(fetchAndCompare(
+      provider, NULL, "false", false,
+      "supla/7720767494dd87196e1896c7cbab707c/devices/%i/channels/%i/hidden",
+      row_channel.device_id, row_channel.channel_id));
+
+  const char haConfig[] =
+      "{\"availability\":[{\"topic\":\"supla/"
+      "7720767494dd87196e1896c7cbab707c/devices/555/channels/123/state/"
+      "connected\",\"payload_available\":\"true\",\"payload_not_available\":"
+      "\"false\"},{\"topic\":\"supla/"
+      "7720767494dd87196e1896c7cbab707c/devices/555/channels/123/state/"
+      "value_available\",\"payload_available\":\"true\",\"payload_not_"
+      "available\":\"false\"}],\"availability_mode\":\"all\",\"~\":\"supla/"
+      "7720767494dd87196e1896c7cbab707c/devices/555/channels/123\",\"device\":"
+      "{\"ids\":\"supla-iodevice-555\",\"mf\":\"AC SOFTWARE\",\"name\":\"SMART "
+      "SWITCH\",\"sw\":\"1.0\"},\"name\":\"My Text\",\"uniq_id\":\"supla_123\","
+      "\"qos\":0,\"stat_t\":\"~/state/value\"}";
+  ASSERT_TRUE(fetchAndCompare(
+      provider, NULL, haConfig, false,
+      "homeassistant/sensor/7720767494dd87196e1896c7cbab707c/123/config"));
+
+  ASSERT_FALSE(dataExists(provider));
+}
+
 } /* namespace testing */

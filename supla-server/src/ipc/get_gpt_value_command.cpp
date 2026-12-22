@@ -44,8 +44,7 @@ bool supla_get_gpt_value_command::get_gpt_value(int user_id, int device_id,
         dynamic_cast<supla_channel_general_purpose_text_extended_value *>(ev);
 
     if (gpt_ev) {
-      *value = gpt_ev->get_text();
-      result = true;
+      result = gpt_ev->get_text(value);
     }
 
     delete ev;

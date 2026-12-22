@@ -454,7 +454,7 @@ extern char sproto_tag[SUPLA_TAG_SIZE];
 #define SUPLA_CHANNELTYPE_BRIDGE 8000                       // ver. >= 12
 #define SUPLA_CHANNELTYPE_GENERAL_PURPOSE_MEASUREMENT 9000  // ver. >= 23
 #define SUPLA_CHANNELTYPE_GENERAL_PURPOSE_METER 9010        // ver. >= 23
-#define SUPLA_CHANNELTYPE_GENERAL_PURPOSE_TEXT 9020         // ver. >= 29
+#define SUPLA_CHANNELTYPE_GENERAL_PURPOSE_TEXT 9020         // ver. >= 30
 #define SUPLA_CHANNELTYPE_ENGINE 10000                      // ver. >= 12
 #define SUPLA_CHANNELTYPE_ACTIONTRIGGER 11000               // ver. >= 16
 #define SUPLA_CHANNELTYPE_DIGIGLASS 12000                   // ver. >= 12
@@ -519,7 +519,7 @@ extern char sproto_tag[SUPLA_TAG_SIZE];
 #define SUPLA_CHANNELFNC_VALVE_PERCENTAGE 510              // ver. >= 12
 #define SUPLA_CHANNELFNC_GENERAL_PURPOSE_MEASUREMENT 520   // ver. >= 23
 #define SUPLA_CHANNELFNC_GENERAL_PURPOSE_METER 530         // ver. >= 23
-#define SUPLA_CHANNELFNC_GENERAL_PURPOSE_TEXT 540          // ver. >= 29
+#define SUPLA_CHANNELFNC_GENERAL_PURPOSE_TEXT 540          // ver. >= 30
 #define SUPLA_CHANNELFNC_CONTROLLINGTHEENGINESPEED 600     // ver. >= 12
 #define SUPLA_CHANNELFNC_ACTIONTRIGGER 700                 // ver. >= 16
 #define SUPLA_CHANNELFNC_DIGIGLASS_HORIZONTAL 800          // ver. >= 14
@@ -992,7 +992,7 @@ typedef struct {
 #define EV_TYPE_TIMER_STATE_V1_SEC 51
 #define EV_TYPE_CHANNEL_AND_TIMER_STATE_V1 60
 #define EV_TYPE_MULTI_VALUE 100
-#define EV_TYPE_GENERAL_PURPOSE_TEXT 110  // ver. >= 29
+#define EV_TYPE_GENERAL_PURPOSE_TEXT 110  // ver. >= 30
 
 #define CALCFG_TYPE_THERMOSTAT_DETAILS_V1 10
 
@@ -3925,11 +3925,11 @@ typedef struct {
 #define SUPLA_GENERAL_PURPOSE_TEXT_MAX_SIZE 250  // ver. >= 30
 
 typedef struct {
-  unsigned char PayloadType;
-  unsigned char IconStateId;
+  unsigned char PayloadType;  // 0 - UTF-8 text
+  unsigned char IconStateId;  // Presentation metadata; does not change format
   unsigned char Reserved[2];
   char Text[SUPLA_GENERAL_PURPOSE_TEXT_MAX_SIZE];
-} TSuplaGeneralPurposeTextPayload;
+} TSuplaGeneralPurposeTextPayload;  // ver. >= 30
 
 // General Purpose Mesurement channel config:
 // Calculated value is: (value / ValueDivider) * ValueMultiplier + ValueAdded

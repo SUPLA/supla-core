@@ -56,8 +56,9 @@ class supla_mqtt_channel_message_provider : public supla_mqtt_message_provider {
                                 const char *value);
   void ha_json_set_null_param(cJSON *root, const char *param_name);
   void ha_json_set_int_param(cJSON *root, const char *param_name, int value);
-  void ha_json_set_availability(cJSON *root, const char *topic_prefix,
-                                const char *avil, const char *notavil);
+  bool ha_json_set_availability(cJSON *root, const char *topic_prefix,
+                                const char *avil, const char *notavil,
+                                const char *additional_topic_suffix = NULL);
   void ha_json_set_device_info(cJSON *root);
   void ha_json_set_brightness(cJSON *root, const char *bri_cmd_t,
                               const char *bti_stat_t);
@@ -66,11 +67,11 @@ class supla_mqtt_channel_message_provider : public supla_mqtt_message_provider {
                       bool set_sub_id, char **topic_name, void **message,
                       size_t *message_size);
 
-  cJSON *ha_json_create_root(const char *topic_prefix,
-                             const char *name_if_empty = NULL,
-                             const char *name_second_segment = NULL,
-                             bool avil_topic = true, int sub_id = 0,
-                             bool set_sub_id = false);
+  cJSON *ha_json_create_root(
+      const char *topic_prefix, const char *name_if_empty = NULL,
+      const char *name_second_segment = NULL, bool avil_topic = true,
+      int sub_id = 0, bool set_sub_id = false,
+      const char *additional_availability_topic_suffix = NULL);
   bool ha_light_or_powerswitch(bool light, const char *topic_prefix,
                                char **topic_name, void **message,
                                size_t *message_size);
@@ -88,6 +89,9 @@ class supla_mqtt_channel_message_provider : public supla_mqtt_message_provider {
                  const char *device_class, ha_state_class_e state_class,
                  const char *topic_prefix, char **topic_name, void **message,
                  size_t *message_size);
+  bool ha_general_purpose_text_sensor(const char *topic_prefix,
+                                      char **topic_name, void **message,
+                                      size_t *message_size);
   bool ha_sensor_temperature(int sub_id, bool set_sub_id,
                              const char *topic_prefix, char **topic_name,
                              void **message, size_t *message_size);
