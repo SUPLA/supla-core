@@ -4,7 +4,7 @@
 #ifndef DBCOMMON_H_
 #define DBCOMMON_H_
 
-#define DB_VERSION "20261020202651"
+#define DB_VERSION "20261207154421"
 
 #include <atomic>
 

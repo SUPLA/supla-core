@@ -38,6 +38,8 @@ unsigned char svrcfg_init(int argc, char *argv[]) {
   char *s_autodiscover = "AUTODISCOVER";
   // Start with the highest index
   // This ensures that realloc will only be called once
+  scfg_add_int_param(CFG_SERVER_STREAM_MAX_CHANNELS, "SUPLAN",
+                     "server_stream_max_channels", 256);
   scfg_add_int_param(CFG_HTTP_MAX_RESPONSE_BODY_SIZE, s_http,
                      "max_response_body_size", 16 * 1024 * 1024);
   scfg_add_int_param(CFG_AUTODISCOVER_STATISTICS_EXPORT_INTERVAL_SEC,

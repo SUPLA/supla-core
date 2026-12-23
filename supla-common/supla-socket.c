@@ -43,6 +43,10 @@
 
 #include <poll.h>
 
+#if defined(__ANDROID__) && defined(SUPLA_ANDROID_LNP)
+#include <android/multinetwork.h>
+#endif
+
 #include "lck.h"
 #include "log.h"
 #include "supla-socket.h"
@@ -633,6 +637,16 @@ int ssocket_client_openconnection(TSuplaSocketData *ssd, const char *state_file,
   }
 
   if (!is_connected) {
+    int connection_error = SUPLA_RESULT_CANT_CONNECT_TO_HOST;
+#if defined(__ANDROID__) && defined(SUPLA_ANDROID_LNP)
+    if (__builtin_available(android 37, *)) {
+      if (android_getnetworkblockedreason(ssd->supla_socket.sfd) ==
+          ANDROID_NETWORK_BLOCKED_REASON_LNP) {
+        connection_error = SUPLA_RESULT_LOCAL_NETWORK_PERMISSION_REQUIRED;
+      }
+    }
+#endif
+
 #ifdef _WIN32
     shutdown(ssd->supla_socket.sfd, SD_SEND);
     closesocket(ssd->supla_socket.sfd);
@@ -643,7 +657,7 @@ int ssocket_client_openconnection(TSuplaSocketData *ssd, const char *state_file,
 
     ssd->supla_socket.sfd = -1;
 
-    if (err) *err = SUPLA_RESULT_CANT_CONNECT_TO_HOST;
+    if (err) *err = connection_error;
 
     supla_write_state_file(state_file, LOG_ERR, "Can't connect to host %s",
                            ssd->host == NULL ? "" : ssd->host);

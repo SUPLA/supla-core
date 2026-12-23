@@ -9,6 +9,10 @@ DBHOST=db
 
 db_init
 
+# The standard test data dump describes develop. Extend this disposable CI
+# fixture with the same SupLAN contract used by the Server integration tests.
+mysql --ssl=0 -u supla -h "$DBHOST" supla_test < sql/SupLanCloudContract.sql
+
 mkdir -p /etc/supla-server
 cp ./test/cert/cert.crt /etc/supla-server/
 cp ./test/cert/private.key /etc/supla-server/
