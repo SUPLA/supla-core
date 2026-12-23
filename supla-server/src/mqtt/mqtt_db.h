@@ -35,6 +35,7 @@ typedef struct {
 } _mqtt_db_data_row_user_t;
 
 typedef struct {
+  int user_id;
   char user_suid[SHORT_UNIQUEID_MAXSIZE];
   int device_id;
   bool device_enabled;

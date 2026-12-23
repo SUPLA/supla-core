@@ -115,6 +115,22 @@ bool supla_mqtt_publisher_datasource::context_open(
   if (context->get_scope() == MQTTDS_SCOPE_FULL ||
       context->get_scope() == MQTTDS_SCOPE_USER ||
       context->get_scope() == MQTTDS_SCOPE_DEVICE) {
+    // Explicit refreshes must restore retained diagnostics even when the
+    // broker no longer holds the previously generated payload.
+    for (auto it = diagnostic_publications.begin();
+         it != diagnostic_publications.end();) {
+      const auto &publication = it->second;
+      if (context->get_scope() == MQTTDS_SCOPE_FULL ||
+          (context->get_scope() == MQTTDS_SCOPE_USER &&
+           publication.user_id == context->get_user_id()) ||
+          (context->get_scope() == MQTTDS_SCOPE_DEVICE &&
+           publication.device_id == context->get_device_id() &&
+           publication.user_id == context->get_user_id())) {
+        it = diagnostic_publications.erase(it);
+      } else {
+        ++it;
+      }
+    }
     lock();
     for (auto it = diagnostic_rows.begin(); it != diagnostic_rows.end();) {
       const auto &row = it->second;
@@ -130,7 +146,6 @@ bool supla_mqtt_publisher_datasource::context_open(
     }
     unlock();
     if (context->get_scope() == MQTTDS_SCOPE_FULL) {
-      diagnostic_publications.clear();
       lock();
       channel_owners.clear();
       subdevice_names.clear();
@@ -420,6 +435,11 @@ bool supla_mqtt_publisher_datasource::_fetch(supla_mqtt_ds_context *context,
   bool result = false;
   if (fetch_users) {
     result = fetch_user(context, topic_name, message, message_size);
+    if (result) {
+      publication_user_id =
+          static_cast<_mqtt_db_data_row_user_t *>(userdata_row)->user_id;
+      publication_device_id = 0;
+    }
     if (!result) {
       fetch_users = false;
       close_userquery();
@@ -428,6 +448,12 @@ bool supla_mqtt_publisher_datasource::_fetch(supla_mqtt_ds_context *context,
 
   if (!result && fetch_devices) {
     result = fetch_device(context, topic_name, message, message_size);
+    if (result) {
+      const auto *row =
+          static_cast<_mqtt_db_data_row_device_t *>(devicedata_row);
+      publication_user_id = row->user_id;
+      publication_device_id = row->device_id;
+    }
     if (!result) {
       fetch_devices = false;
       close_devicequery();
@@ -436,6 +462,12 @@ bool supla_mqtt_publisher_datasource::_fetch(supla_mqtt_ds_context *context,
 
   if (!result && fetch_channels) {
     result = fetch_channel(context, topic_name, message, message_size);
+    if (result) {
+      const auto *row =
+          static_cast<_mqtt_db_data_row_channel_t *>(channeldata_row);
+      publication_user_id = row->user_id;
+      publication_device_id = row->device_id;
+    }
     if (!result) {
       fetch_channels = false;
       close_channelquery();
@@ -444,6 +476,10 @@ bool supla_mqtt_publisher_datasource::_fetch(supla_mqtt_ds_context *context,
 
   if (!result && fetch_states) {
     result = fetch_state(context, topic_name, message, message_size);
+    if (result) {
+      publication_user_id = context->get_user_id();
+      publication_device_id = context->get_device_id();
+    }
   }
 
   if (result) {
@@ -473,9 +509,11 @@ bool supla_mqtt_publisher_datasource::fetch(char **topic_name, void **message,
 
   *retain = true;
   for (int attempts = 0; attempts < 256; ++attempts) {
-    if (!fetch_diagnostics(topic_name, message, message_size) &&
-        !supla_mqtt_client_db_datasource::fetch(
-            topic_name, message, message_size, retain)) {
+    if (fetch_diagnostics(topic_name, message, message_size)) {
+      publication_user_id = diagnostic_row.user_id;
+      publication_device_id = diagnostic_row.device_id;
+    } else if (!supla_mqtt_client_db_datasource::fetch(
+                   topic_name, message, message_size, retain)) {
       return false;
     }
     if (!repeated_diagnostic(*topic_name, *message, *message_size)) {
@@ -878,9 +916,10 @@ bool supla_mqtt_publisher_datasource::repeated_diagnostic(
   const std::string value(message ? static_cast<const char *>(message) : "",
                           message ? size : 0);
   const auto found = diagnostic_publications.find(key);
-  if (found != diagnostic_publications.end() && found->second == value) {
+  if (found != diagnostic_publications.end() && found->second.value == value) {
     return true;
   }
-  diagnostic_publications[key] = value;
+  diagnostic_publications[key] =
+      {publication_user_id, publication_device_id, value};
   return false;
 }

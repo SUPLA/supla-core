@@ -58,7 +58,14 @@ class supla_mqtt_publisher_datasource : public supla_mqtt_client_db_datasource {
   std::unique_ptr<supla_mqtt_channel_message_provider> diagnostic_provider;
   _mqtt_db_data_row_channel_t diagnostic_row = {};
   bool diagnostic_withdrawal = false;
-  std::map<std::string, std::string> diagnostic_publications;
+  struct diagnostic_publication {
+    int user_id;
+    int device_id;
+    std::string value;
+  };
+  std::map<std::string, diagnostic_publication> diagnostic_publications;
+  int publication_user_id = 0;
+  int publication_device_id = 0;
 
   void remember_diagnostic_metadata(const _mqtt_db_data_row_channel_t &row);
   bool fetch_diagnostics(char **topic, void **message, size_t *size);

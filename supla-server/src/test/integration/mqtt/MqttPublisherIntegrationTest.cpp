@@ -18,6 +18,10 @@
 
 #include "MqttPublisherIntegrationTest.h"
 
+#include <map>
+#include <memory>
+#include <string>
+
 #include "log.h"  // NOLINT
 #include "mqtt_publisher.h"
 #include "mqtt_publisher_datasource.h"
@@ -3391,6 +3395,135 @@ TEST_F(MqttPublisherIntegrationTest, actionTrigger) {
 
     verify_published(expectedData, sizeof(expectedData) / sizeof(void *));
   }
+}
+
+
+class MqttDiagnosticRefreshIntegrationTest : public Test,
+                                             public IntegrationTest {
+ protected:
+  using Messages = std::map<std::string, std::string>;
+  MqttClientSettingsMock settings;
+  std::unique_ptr<supla_mqtt_publisher_datasource> datasource;
+
+  void SetUp() override {
+    initTestDatabase();
+    runSqlScript("DataForMqttTests.sql");
+    datasource = std::make_unique<supla_mqtt_publisher_datasource>(&settings);
+    datasource->thread_init();
+    datasource->on_broker_connected();
+  }
+
+  void TearDown() override {
+    datasource->thread_cleanup();
+    datasource.reset();
+  }
+
+  Messages drain() {
+    Messages messages;
+    for (int count = 0; count < 10000; ++count) {
+      char *topic = nullptr;
+      void *payload = nullptr;
+      size_t size = 0;
+      bool retain = false;
+      if (!datasource->fetch(&topic, &payload, &size, &retain)) {
+        return messages;
+      }
+      EXPECT_TRUE(retain);
+      const std::string key(topic);
+      if (key.find("/gateway_") != std::string::npos ||
+          key.find("/network_") != std::string::npos ||
+          key.find("/battery_") != std::string::npos ||
+          key.find("/subdevices/") != std::string::npos ||
+          key.find("/last_connected") != std::string::npos) {
+        EXPECT_EQ(messages.count(key), 0U) << key;
+        messages[key] = std::string(payload ? static_cast<char *>(payload) : "",
+                                    payload ? size : 0);
+      }
+      free(topic);
+      free(payload);
+    }
+    ADD_FAILURE() << "Datasource did not finish publishing";
+    return messages;
+  }
+
+  Messages forDevice(const Messages &messages, int deviceId) {
+    Messages selected;
+    const std::string state = "/devices/" + std::to_string(deviceId) +
+                              "/last_connected";
+    const std::string config = "/gateway_" + std::to_string(deviceId) +
+                               "_last_connected/config";
+    for (const auto &entry : messages) {
+      if (entry.first.find(state) != std::string::npos ||
+          entry.first.find(config) != std::string::npos) {
+        selected.insert(entry);
+      }
+    }
+    return selected;
+  }
+};
+
+TEST_F(MqttDiagnosticRefreshIntegrationTest,
+       deviceRefreshRepublishesUnchangedDiagnostics) {
+  const auto initial = drain();
+  const auto expected = forDevice(initial, 12);
+  ASSERT_EQ(expected.size(), 2U);
+  for (int refresh = 0; refresh < 2; ++refresh) {
+    datasource->on_devicedata_changed(48, 12);
+    EXPECT_EQ(drain(), expected);
+  }
+}
+
+TEST_F(MqttDiagnosticRefreshIntegrationTest,
+       userRefreshRepublishesOnlyThatUsersDiagnostics) {
+  const auto initial = drain();
+  auto expected = forDevice(initial, 12);
+  const auto second = forDevice(initial, 25691);
+  ASSERT_EQ(expected.size(), 2U);
+  ASSERT_EQ(second.size(), 2U);
+  expected.insert(second.begin(), second.end());
+  for (int refresh = 0; refresh < 2; ++refresh) {
+    datasource->on_userdata_changed(48);
+    EXPECT_EQ(drain(), expected);
+  }
+}
+
+TEST_F(MqttDiagnosticRefreshIntegrationTest,
+       brokerReconnectRepublishesUnchangedDiagnostics) {
+  const auto initial = drain();
+  ASSERT_FALSE(initial.empty());
+  datasource->on_broker_connected();
+  EXPECT_EQ(drain(), initial);
+}
+
+TEST_F(MqttDiagnosticRefreshIntegrationTest,
+       telemetryUpdateDoesNotRepublishUnchangedDiagnostics) {
+  ASSERT_FALSE(drain().empty());
+  for (int update = 0; update < 3; ++update) {
+    datasource->on_diagnostics_changed(4567, 0);
+    EXPECT_TRUE(drain().empty());
+  }
+}
+
+
+TEST_F(MqttDiagnosticRefreshIntegrationTest,
+       scopedRefreshPreservesOtherDevicesDiagnosticCache) {
+  const auto initial = drain();
+  bool hasOtherDeviceDiagnostics = false;
+  for (const auto &entry : initial) {
+    if (entry.first.find("/network_4567_0_ip_address/config") !=
+        std::string::npos) {
+      hasOtherDeviceDiagnostics = true;
+    }
+  }
+  ASSERT_TRUE(hasOtherDeviceDiagnostics);
+  datasource->on_devicedata_changed(48, 12);
+  drain();
+  datasource->on_diagnostics_changed(4567, 0);
+  EXPECT_TRUE(drain().empty());
+  datasource->on_userdata_changed(48);
+  drain();
+  datasource->on_diagnostics_changed(4567, 0);
+  EXPECT_TRUE(drain().empty());
 }
 
 } /* namespace testing */

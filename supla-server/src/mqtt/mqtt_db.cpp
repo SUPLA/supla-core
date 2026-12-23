@@ -280,7 +280,8 @@ void *supla_mqtt_db::open_devicequery(int UserID, int DeviceID,
       "SELECT u.`short_unique_id`, d.`id`, d.`enabled`, l.`caption`, "
       "DATE_FORMAT(d.`last_connected`, '%Y-%m-%dT%TZ'), "
       "INET_NTOA(d.`last_ipv4`), IFNULL(d.`manufacturer_id`,0), d.`name`, "
-      "d.`protocol_version`, d.`software_version` FROM `supla_iodevice` d LEFT "
+      "d.`protocol_version`, d.`software_version`, d.`user_id` FROM "
+      "`supla_iodevice` d LEFT "
       "JOIN `supla_user` u ON u.id = d.`user_id` LEFT JOIN `supla_location` l "
       "ON l.id = d.`location_id` WHERE u.`mqtt_broker_enabled` = 1 AND (? = 0 "
       "OR u.`id` = ?) AND (? = 0 OR d.`id` = ?) ORDER BY u.`id`, d.`id`";
@@ -301,7 +302,7 @@ void *supla_mqtt_db::open_devicequery(int UserID, int DeviceID,
   pbind[3].buffer = (char *)&DeviceID;
 
   if (stmt_execute((void **)&query->stmt, sql, pbind, 4, true)) {
-    MYSQL_BIND rbind[10];
+    MYSQL_BIND rbind[11];
     memset(rbind, 0, sizeof(rbind));
 
     rbind[0].buffer_type = MYSQL_TYPE_STRING;
@@ -355,6 +356,10 @@ void *supla_mqtt_db::open_devicequery(int UserID, int DeviceID,
     rbind[9].buffer_length = sizeof(query->row->device_softver);
     rbind[9].length = &query->device_softver_len;
     rbind[9].is_null = &query->device_softver_is_null;
+
+    rbind[10].buffer_type = MYSQL_TYPE_LONG;
+    rbind[10].buffer = (char *)&query->row->user_id;
+    rbind[10].buffer_length = sizeof(query->row->user_id);
 
     if (mysql_stmt_bind_result(query->stmt, rbind)) {
       supla_log(LOG_ERR, "MySQL - stmt bind error - %s",
