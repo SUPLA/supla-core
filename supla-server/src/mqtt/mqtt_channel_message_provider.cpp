@@ -1089,7 +1089,7 @@ bool supla_mqtt_channel_message_provider::ha_sensor(
 bool supla_mqtt_channel_message_provider::ha_sensor_temperature(
     int sub_id, bool set_sub_id, const char *topic_prefix, char **topic_name,
     void **message, size_t *message_size) {
-  return ha_sensor("Â°C", 1, sub_id, set_sub_id, "state/temperature",
+  return ha_sensor("°C", 1, sub_id, set_sub_id, "state/temperature",
                    "Temperature", NULL, NULL, "temperature",
                    state_cls_measurement, topic_prefix, topic_name, message,
                    message_size);
@@ -1274,16 +1274,16 @@ bool supla_mqtt_channel_message_provider::ha_impulse_counter(
              icv->get_custom_unit() == "GJ")) {
           device_class = energy;
         } else if (func == SUPLA_CHANNELFNC_IC_GAS_METER &&
-                   (icv->get_custom_unit() == "mÂł" ||
+                   (icv->get_custom_unit() == "m³" ||
                     icv->get_custom_unit() == "m3" ||
-                    icv->get_custom_unit() == "ftÂł" ||
+                    icv->get_custom_unit() == "ft³" ||
                     icv->get_custom_unit() == "ft3" ||
                     icv->get_custom_unit() == "CCF")) {
           device_class = gas;
         } else if (func == SUPLA_CHANNELFNC_IC_WATER_METER &&
-                   (icv->get_custom_unit() == "mÂł" ||
+                   (icv->get_custom_unit() == "m³" ||
                     icv->get_custom_unit() == "m3" ||
-                    icv->get_custom_unit() == "ftÂł" ||
+                    icv->get_custom_unit() == "ft³" ||
                     icv->get_custom_unit() == "ft3" ||
                     icv->get_custom_unit() == "CCF" ||
                     icv->get_custom_unit() == "L" ||
@@ -1293,7 +1293,7 @@ bool supla_mqtt_channel_message_provider::ha_impulse_counter(
 
         string custom_unit = icv->get_custom_unit();
         if (custom_unit == "m3") {
-          custom_unit = "mÂł";
+          custom_unit = "m³";
         }
 
         result = ha_sensor(custom_unit.c_str(), 3, 0, true,
@@ -1528,7 +1528,7 @@ bool supla_mqtt_channel_message_provider::ha_electricity_meter(
     case 29:
     case 41:
       return ha_phase_sensor(
-          index, phase, "Â°", 1, "state/phases/%i/phase_angle",
+          index, phase, "°", 1, "state/phases/%i/phase_angle",
           "Phase angle - Phase %i", NULL, NULL, state_cls_measurement,
           topic_prefix, topic_name, message, message_size);
   }
