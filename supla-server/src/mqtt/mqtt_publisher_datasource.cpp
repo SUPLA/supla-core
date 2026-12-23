@@ -25,6 +25,7 @@
 #include <string>
 
 #include "log.h"
+#include "device/channel_property_getter.h"
 #include "mqtt_channelandstate_message_provider.h"
 #include "mqtt_device_message_provider.h"
 #include "mqtt_user_message_provider.h"
@@ -148,6 +149,7 @@ bool supla_mqtt_publisher_datasource::context_open(
     if (context->get_scope() == MQTTDS_SCOPE_FULL) {
       lock();
       channel_owners.clear();
+      inactive_control_channels.clear();
       subdevice_names.clear();
       retired_diagnostics.clear();
       unlock();
@@ -413,6 +415,23 @@ bool supla_mqtt_publisher_datasource::fetch_state(
     supla_mqtt_ds_context *context, char **topic_name, void **message,
     size_t *message_size) {
   if (state_message_provider == NULL) {
+    lock();
+    const auto known =
+        inactive_control_channels.find(context->get_channel_id());
+    const bool tracked = known != inactive_control_channels.end();
+    const bool previous = tracked && known->second;
+    unlock();
+    if (tracked) {
+      const bool inactive = get_channel_availability_status(
+          context->get_user_id(), context->get_device_id(),
+          context->get_channel_id()).is_online_but_not_available();
+      if (inactive != previous) {
+        // Refresh only this channel, through the current CHANNEL_STATE context.
+        // No DB lookup is added for ordinary value changes.
+        fetch_channels = true;
+        return fetch_channel(context, topic_name, message, message_size);
+      }
+    }
     state_message_provider = new supla_mqtt_state_message_provider();
     state_message_provider->set_ids(context->get_user_id(),
                                     context->get_device_id(),
@@ -689,14 +708,30 @@ void supla_mqtt_publisher_datasource::on_actions_triggered(
 }
 
 
+supla_channel_availability_status
+supla_mqtt_publisher_datasource::get_channel_availability_status(
+    int user_id, int device_id, int channel_id) {
+  supla_channel_property_getter getter;
+  return getter.get_channel_availability_status(user_id, device_id, channel_id);
+}
+
 void supla_mqtt_publisher_datasource::remember_diagnostic_metadata(
     const _mqtt_db_data_row_channel_t &row) {
+  const bool control = supla_mqtt_channel_message_provider::is_control_function(
+      row.channel_func);
+  const bool inactive = control && get_channel_availability_status(
+      row.user_id, row.device_id, row.channel_id).is_online_but_not_available();
   lock();
   const auto previous = channel_owners.find(row.channel_id);
   if (previous != channel_owners.end() &&
       previous->second.retired) {
     unlock();
     return;
+  }
+  if (control) {
+    inactive_control_channels[row.channel_id] = inactive;
+  } else {
+    inactive_control_channels.erase(row.channel_id);
   }
   channel_owners[row.channel_id] = {row.device_id, row.sub_device_id};
   const unsigned int owners[] = {0, row.sub_device_id};
@@ -777,6 +812,7 @@ void supla_mqtt_publisher_datasource::on_channel_deleted(
         (owner && it->second.device_id == device_id &&
          it->second.owner == owner)) {
       it->second.retired = true;
+      inactive_control_channels.erase(it->first);
     }
     ++it;
   }
@@ -798,6 +834,7 @@ void supla_mqtt_publisher_datasource::on_device_deleted(int device_id) {
   for (auto it = channel_owners.begin(); it != channel_owners.end();) {
     if (it->second.device_id == device_id) {
       it->second.retired = true;
+      inactive_control_channels.erase(it->first);
     }
     ++it;
   }

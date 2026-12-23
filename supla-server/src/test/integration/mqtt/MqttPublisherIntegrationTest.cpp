@@ -3398,17 +3398,30 @@ TEST_F(MqttPublisherIntegrationTest, actionTrigger) {
 }
 
 
+class ControlAvailabilityDatasource : public supla_mqtt_publisher_datasource {
+ public:
+  char offline = SUPLA_CHANNEL_OFFLINE_FLAG_ONLINE;
+  explicit ControlAvailabilityDatasource(supla_mqtt_client_settings *settings)
+      : supla_mqtt_publisher_datasource(settings) {}
+
+ protected:
+  supla_channel_availability_status get_channel_availability_status(
+      int user_id, int device_id, int channel_id) override {
+    return supla_channel_availability_status(offline, true);
+  }
+};
+
 class MqttDiagnosticRefreshIntegrationTest : public Test,
                                              public IntegrationTest {
  protected:
   using Messages = std::map<std::string, std::string>;
   MqttClientSettingsMock settings;
-  std::unique_ptr<supla_mqtt_publisher_datasource> datasource;
+  std::unique_ptr<ControlAvailabilityDatasource> datasource;
 
   void SetUp() override {
     initTestDatabase();
     runSqlScript("DataForMqttTests.sql");
-    datasource = std::make_unique<supla_mqtt_publisher_datasource>(&settings);
+    datasource = std::make_unique<ControlAvailabilityDatasource>(&settings);
     datasource->thread_init();
     datasource->on_broker_connected();
   }
@@ -3524,6 +3537,50 @@ TEST_F(MqttDiagnosticRefreshIntegrationTest,
   drain();
   datasource->on_diagnostics_changed(4567, 0);
   EXPECT_TRUE(drain().empty());
+}
+
+
+TEST_F(MqttDiagnosticRefreshIntegrationTest,
+       controlAvailabilityTransitionsRefreshOnlyTheChangedChannel) {
+  drain();
+  const int channelId = 20;  // Roller shutter in DataForMqttTests.sql.
+  auto fetchTopics = [&]() {
+    std::map<std::string, std::string> messages;
+    for (int count = 0; count < 1000; ++count) {
+      char *topic = nullptr;
+      void *payload = nullptr;
+      size_t size = 0;
+      bool retain = false;
+      if (!datasource->fetch(&topic, &payload, &size, &retain)) {
+        return messages;
+      }
+      messages[topic] = payload ? std::string(
+                                     static_cast<char *>(payload), size)
+                                : "";
+      free(topic);
+      free(payload);
+    }
+    ADD_FAILURE() << "Datasource did not finish";
+    return messages;
+  };
+  const std::string discovery =
+      "homeassistant/cover/8ce92cb8c9f6db6b65703d2703691700/" +
+      std::to_string(channelId) + "/config";
+  for (int cycle = 0; cycle < 2; ++cycle) {
+    for (const char state : {
+             SUPLA_CHANNEL_OFFLINE_FLAG_ONLINE_BUT_NOT_AVAILABLE,
+                            SUPLA_CHANNEL_OFFLINE_FLAG_ONLINE}) {
+      datasource->offline = state;
+      datasource->on_channelstate_changed(48, 12, channelId);
+      const auto changed = fetchTopics();
+      EXPECT_EQ(changed.count(discovery), 1U);
+      for (const auto &entry : changed) {
+        EXPECT_EQ(entry.first.find("/gateway_"), std::string::npos);
+      }
+      datasource->on_channelstate_changed(48, 12, channelId);
+      EXPECT_EQ(fetchTopics().count(discovery), 0U);
+    }
+  }
 }
 
 } /* namespace testing */

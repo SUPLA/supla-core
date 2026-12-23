@@ -66,6 +66,7 @@ class supla_mqtt_publisher_datasource : public supla_mqtt_client_db_datasource {
   std::map<std::string, diagnostic_publication> diagnostic_publications;
   int publication_user_id = 0;
   int publication_device_id = 0;
+  std::map<int, bool> inactive_control_channels;
 
   void remember_diagnostic_metadata(const _mqtt_db_data_row_channel_t &row);
   bool fetch_diagnostics(char **topic, void **message, size_t *size);
@@ -124,6 +125,8 @@ class supla_mqtt_publisher_datasource : public supla_mqtt_client_db_datasource {
   void close_channelquery();
 
  protected:
+  virtual supla_channel_availability_status get_channel_availability_status(
+      int user_id, int device_id, int channel_id);
   virtual bool is_context_allowed(supla_mqtt_ds_context *context);
   virtual bool context_open(supla_mqtt_ds_context *context);
   virtual bool _fetch(supla_mqtt_ds_context *context, char **topic_name,

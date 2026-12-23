@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "cJSON.h"
+#include "device/channel_availability_status.h"
 #include "mqtt_db.h"
 #include "mqtt_message_provider.h"
 
@@ -53,6 +54,7 @@ class supla_mqtt_channel_message_provider : public supla_mqtt_message_provider {
                   char **topic_name, void **message, size_t *message_size);
 
  protected:
+  virtual supla_channel_availability_status get_channel_availability_status();
   void ha_json_set_name(cJSON *root, const char *name_if_empty,
                         const char *name_second_segment);
   void ha_json_set_uniq_id(cJSON *root, int sub_id = 0,
@@ -153,6 +155,7 @@ class supla_mqtt_channel_message_provider : public supla_mqtt_message_provider {
                                                       int channel_id);
 
  public:
+  static bool is_control_function(int function);
   supla_mqtt_channel_message_provider(void);
   virtual ~supla_mqtt_channel_message_provider(void);
   void get_not_empty_caption(int func, const char *caption_in,

@@ -821,10 +821,59 @@ cJSON *supla_mqtt_channel_message_provider::ha_json_create_root(
   return root;
 }
 
+bool supla_mqtt_channel_message_provider::is_control_function(int function) {
+  switch (function) {
+    case SUPLA_CHANNELFNC_POWERSWITCH:
+    case SUPLA_CHANNELFNC_LIGHTSWITCH:
+    case SUPLA_CHANNELFNC_STAIRCASETIMER:
+    case SUPLA_CHANNELFNC_CONTROLLINGTHEGATE:
+    case SUPLA_CHANNELFNC_CONTROLLINGTHEGARAGEDOOR:
+    case SUPLA_CHANNELFNC_CONTROLLINGTHEDOORLOCK:
+    case SUPLA_CHANNELFNC_CONTROLLINGTHEGATEWAYLOCK:
+    case SUPLA_CHANNELFNC_CONTROLLINGTHEROLLERSHUTTER:
+    case SUPLA_CHANNELFNC_CONTROLLINGTHEROOFWINDOW:
+    case SUPLA_CHANNELFNC_CONTROLLINGTHEFACADEBLIND:
+    case SUPLA_CHANNELFNC_DIMMER:
+    case SUPLA_CHANNELFNC_RGBLIGHTING:
+    case SUPLA_CHANNELFNC_DIMMERANDRGBLIGHTING:
+    case SUPLA_CHANNELFNC_HVAC_THERMOSTAT:
+    case SUPLA_CHANNELFNC_HVAC_THERMOSTAT_HEAT_COOL:
+    case SUPLA_CHANNELFNC_HVAC_THERMOSTAT_DIFFERENTIAL:
+    case SUPLA_CHANNELFNC_HVAC_DOMESTIC_HOT_WATER:
+    case SUPLA_CHANNELFNC_THERMOSTAT_HEATPOL_HOMEPLUS:
+    case SUPLA_CHANNELFNC_VALVE_OPENCLOSE:
+      return true;
+    default:
+      return false;
+  }
+}
+
+supla_channel_availability_status
+supla_mqtt_channel_message_provider::get_channel_availability_status() {
+  supla_channel_property_getter getter;
+  return getter.get_channel_availability_status(
+      row->user_id, row->device_id, row->channel_id);
+}
+
 bool supla_mqtt_channel_message_provider::ha_get_message(
     cJSON *root, const char *component, int sub_id, bool set_sub_id,
     char **topic_name, void **message, size_t *message_size,
     const char *custom_object_id) {
+  // Keep measurements and diagnostics, including extra HVAC sensor entities.
+  const char *category = cJSON_GetStringValue(
+      cJSON_GetObjectItem(root, "entity_category"));
+  if (message && is_control_function(row->channel_func) &&
+      strcmp(component, "sensor") != 0 &&
+      strcmp(component, "binary_sensor") != 0 &&
+      (!category || strcmp(category, "diagnostic") != 0) &&
+      get_channel_availability_status().is_online_but_not_available()) {
+    *message = nullptr;
+    if (message_size) {
+      *message_size = 0;
+    }
+    message = nullptr;
+    message_size = nullptr;
+  }
   if (message) {
     *message = cJSON_PrintUnformatted(root);
 
