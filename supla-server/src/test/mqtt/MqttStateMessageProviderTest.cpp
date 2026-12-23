@@ -18,7 +18,15 @@
 
 #include "MqttStateMessageProviderTest.h"
 
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
 #include "device/extended_value/channel_em_extended_value.h"
+#include "device/extended_value/channel_general_purpose_text_extended_value.h"
 #include "device/extended_value/channel_hp_thermostat_ev_decorator.h"
 #include "device/extended_value/channel_ic_extended_value.h"
 #include "device/extended_value/channel_thermostat_extended_value.h"
@@ -26,6 +34,7 @@
 #include "device/value/channel_fb_value.h"
 #include "device/value/channel_floating_point_sensor_value.h"
 #include "device/value/channel_gate_value.h"
+#include "device/value/channel_general_purpose_text_value.h"
 #include "device/value/channel_hp_thermostat_value.h"
 #include "device/value/channel_onoff_value.h"
 #include "device/value/channel_openclosed_value.h"
@@ -36,6 +45,73 @@
 #include "device/value/channel_valve_value.h"
 
 namespace testing {
+
+using MqttPublication = std::pair<std::string, std::string>;
+
+static std::map<std::string, std::string> collectRetainedMessages(
+    supla_mqtt_message_provider *provider,
+    std::vector<MqttPublication> *publications) {
+  std::map<std::string, std::string> retained_messages;
+
+  while (true) {
+    char *topic_name = nullptr;
+    void *message = nullptr;
+    size_t message_size = 0;
+    if (!provider->fetch(nullptr, &topic_name, &message, &message_size)) {
+      free(topic_name);
+      free(message);
+      break;
+    }
+
+    EXPECT_NE(nullptr, topic_name);
+    const std::string topic = topic_name ? topic_name : "";
+    std::string payload;
+    if (message_size > 0) {
+      EXPECT_NE(nullptr, message);
+      if (message) {
+        payload.assign(static_cast<const char *>(message), message_size);
+      }
+    }
+
+    if (publications) {
+      publications->emplace_back(topic, payload);
+    }
+    if (!topic.empty()) {
+      if (message_size == 0) {
+        retained_messages.erase(topic);
+      } else {
+        retained_messages[topic] = payload;
+      }
+    }
+
+    free(topic_name);
+    free(message);
+  }
+
+  return retained_messages;
+}
+
+static TSuplaChannelExtendedValue makeGeneralPurposeTextEv(
+    const std::string &text, unsigned char payload_type = 0) {
+  TSuplaChannelExtendedValue result = {};
+  result.type = EV_TYPE_GENERAL_PURPOSE_TEXT;
+  result.size = SUPLA_GENERAL_PURPOSE_TEXT_PAYLOAD_HEADER_SIZE +
+                static_cast<unsigned int>(text.size());
+  result.value[0] = payload_type;
+  if (!text.empty()) {
+    std::memcpy(result.value + SUPLA_GENERAL_PURPOSE_TEXT_PAYLOAD_HEADER_SIZE,
+                text.data(), text.size());
+  }
+  return result;
+}
+
+static supla_channel_general_purpose_text_value *
+makeGeneralPurposeTextCounterValue(void) {
+  char raw_value[SUPLA_CHANNELVALUE_SIZE] = {};
+  const _supla_int64_t sequence = 1;
+  std::memcpy(raw_value, &sequence, sizeof(sequence));
+  return new supla_channel_general_purpose_text_value(raw_value);
+}
 
 void MqttStateMessageProviderTest::SetUp() {
   Test::SetUp();
@@ -1987,6 +2063,98 @@ TEST_F(MqttStateMessageProviderTest, hvacPercentage_100) {
                               789));
 
   ASSERT_FALSE(dataExists(&provider));
+}
+
+TEST_F(MqttStateMessageProviderTest,
+       generalPurposeTextEmptyValueIsAvailableToNewSubscribers) {
+  SetResultValue(SUPLA_CHANNELFNC_GENERAL_PURPOSE_TEXT, true,
+                 makeGeneralPurposeTextCounterValue());
+
+  const TSuplaChannelExtendedValue ev = makeGeneralPurposeTextEv("");
+  EXPECT_CALL(propertyGetter, _get_extended_value(Eq(123), Eq(456), Eq(789)))
+      .Times(1)
+      .WillOnce([ev](int, int, int) {
+        return new supla_channel_general_purpose_text_extended_value(&ev);
+      });
+
+  std::vector<MqttPublication> publications;
+  const std::map<std::string, std::string> retained_messages =
+      collectRetainedMessages(&provider, &publications);
+  const std::string base_topic =
+      "supla/" + short_unique_id + "/devices/456/channels/789/state/";
+  const std::string value_topic = base_topic + "value";
+  const std::string available_topic = base_topic + "value_available";
+
+  bool empty_value_published = false;
+  for (const MqttPublication &publication : publications) {
+    if (publication.first == value_topic && publication.second.empty()) {
+      empty_value_published = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(empty_value_published);
+  EXPECT_EQ(retained_messages.end(), retained_messages.find(value_topic));
+  ASSERT_NE(retained_messages.end(), retained_messages.find(available_topic));
+  EXPECT_EQ("true", retained_messages.at(available_topic));
+}
+
+TEST_F(MqttStateMessageProviderTest,
+       generalPurposeTextUnavailableValueIsDistinctForNewSubscribers) {
+  SetResultValue(SUPLA_CHANNELFNC_GENERAL_PURPOSE_TEXT, true,
+                 makeGeneralPurposeTextCounterValue());
+
+  const TSuplaChannelExtendedValue ev =
+      makeGeneralPurposeTextEv("unsupported", 1);
+  EXPECT_CALL(propertyGetter, _get_extended_value(Eq(123), Eq(456), Eq(789)))
+      .Times(1)
+      .WillOnce([ev](int, int, int) {
+        return new supla_channel_general_purpose_text_extended_value(&ev);
+      });
+
+  std::vector<MqttPublication> publications;
+  const std::map<std::string, std::string> retained_messages =
+      collectRetainedMessages(&provider, &publications);
+  const std::string base_topic =
+      "supla/" + short_unique_id + "/devices/456/channels/789/state/";
+  const std::string value_topic = base_topic + "value";
+  const std::string available_topic = base_topic + "value_available";
+
+  bool value_cleared = false;
+  for (const MqttPublication &publication : publications) {
+    if (publication.first == value_topic && publication.second.empty()) {
+      value_cleared = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(value_cleared);
+  EXPECT_EQ(retained_messages.end(), retained_messages.find(value_topic));
+  ASSERT_NE(retained_messages.end(), retained_messages.find(available_topic));
+  EXPECT_EQ("false", retained_messages.at(available_topic));
+}
+
+TEST_F(MqttStateMessageProviderTest,
+       generalPurposeTextNonEmptyValueRemainsRawForNewSubscribers) {
+  SetResultValue(SUPLA_CHANNELFNC_GENERAL_PURPOSE_TEXT, true,
+                 makeGeneralPurposeTextCounterValue());
+
+  const TSuplaChannelExtendedValue ev = makeGeneralPurposeTextEv("raw text");
+  EXPECT_CALL(propertyGetter, _get_extended_value(Eq(123), Eq(456), Eq(789)))
+      .Times(1)
+      .WillOnce([ev](int, int, int) {
+        return new supla_channel_general_purpose_text_extended_value(&ev);
+      });
+
+  const std::map<std::string, std::string> retained_messages =
+      collectRetainedMessages(&provider, nullptr);
+  const std::string base_topic =
+      "supla/" + short_unique_id + "/devices/456/channels/789/state/";
+  const std::string value_topic = base_topic + "value";
+  const std::string available_topic = base_topic + "value_available";
+
+  ASSERT_NE(retained_messages.end(), retained_messages.find(value_topic));
+  EXPECT_EQ("raw text", retained_messages.at(value_topic));
+  ASSERT_NE(retained_messages.end(), retained_messages.find(available_topic));
+  EXPECT_EQ("true", retained_messages.at(available_topic));
 }
 
 } /* namespace testing */

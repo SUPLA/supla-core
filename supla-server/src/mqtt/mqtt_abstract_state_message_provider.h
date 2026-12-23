@@ -19,6 +19,8 @@
 #ifndef MQTT_ABSTRACT_STATE_MESSAGE_PROVIDER_H_
 #define MQTT_ABSTRACT_STATE_MESSAGE_PROVIDER_H_
 
+#include <string>
+
 #include "device/abstract_channel_property_getter.h"
 #include "device/extended_value/channel_em_extended_value.h"
 #include "devicechannel.h"
@@ -39,6 +41,9 @@ class supla_mqtt_abstract_state_message_provider
 
   supla_abstract_channel_value *channel_value;
   supla_abstract_channel_extended_value *channel_extended_value;
+  bool channel_extended_value_loaded;
+  bool channel_gpt_value_available;
+  std::string channel_gpt_text_value;
 
  protected:
   int get_user_id(void);
@@ -162,6 +167,10 @@ class supla_mqtt_abstract_state_message_provider
                                             size_t *message_size);
 
   bool get_gpm_message_at_index(unsigned short index, const char *topic_prefix,
+                                char **topic_name, void **message,
+                                size_t *message_size);
+
+  bool get_gpt_message_at_index(unsigned short index, const char *topic_prefix,
                                 char **topic_name, void **message,
                                 size_t *message_size);
 

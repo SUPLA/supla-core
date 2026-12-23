@@ -150,6 +150,9 @@ void supla_mqtt_channel_message_provider::channel_type_to_string(
     case SUPLA_CHANNELTYPE_GENERAL_PURPOSE_METER:
       snprintf(buf, buf_size, "GENERAL_PURPOSE_METER");
       break;
+    case SUPLA_CHANNELTYPE_GENERAL_PURPOSE_TEXT:
+      snprintf(buf, buf_size, "GENERAL_PURPOSE_TEXT");
+      break;
     case SUPLA_CHANNELTYPE_ENGINE:
       snprintf(buf, buf_size, "ENGINE");
       break;
@@ -338,6 +341,9 @@ void supla_mqtt_channel_message_provider::channel_function_to_string(
       break;
     case SUPLA_CHANNELFNC_GENERAL_PURPOSE_METER:
       snprintf(buf, buf_size, "GENERAL_PURPOSE_METER");
+      break;
+    case SUPLA_CHANNELFNC_GENERAL_PURPOSE_TEXT:
+      snprintf(buf, buf_size, "GENERAL_PURPOSE_TEXT");
       break;
     case SUPLA_CHANNELFNC_CONTROLLINGTHEENGINESPEED:
       snprintf(buf, buf_size, "CONTROLLINGTHEENGINESPEED");
@@ -746,23 +752,63 @@ void supla_mqtt_channel_message_provider::ha_json_set_null_param(
   cJSON_AddNullToObject(root, param_name);
 }
 
-void supla_mqtt_channel_message_provider::ha_json_set_availability(
+bool supla_mqtt_channel_message_provider::ha_json_set_availability(
     cJSON *root, const char *topic_prefix, const char *avil,
-    const char *notavil) {
-  cJSON *avty = cJSON_CreateObject();
-  if (avty) {
-    ha_json_set_full_topic(avty, "topic", topic_prefix, "state/connected");
-
-    if (avil) {
-      cJSON_AddStringToObject(avty, "payload_available", avil);
+    const char *notavil, const char *additional_topic_suffix) {
+  if (additional_topic_suffix) {
+    cJSON *availability = cJSON_CreateArray();
+    if (!availability) {
+      return false;
     }
 
-    if (notavil) {
-      cJSON_AddStringToObject(avty, "payload_not_available", notavil);
+    const char *topic_suffixes[] = {"state/connected", additional_topic_suffix};
+    for (const char *topic_suffix : topic_suffixes) {
+      cJSON *item = cJSON_CreateObject();
+      if (!item) {
+        cJSON_Delete(availability);
+        return false;
+      }
+
+      ha_json_set_full_topic(item, "topic", topic_prefix, topic_suffix);
+      if (!cJSON_GetObjectItemCaseSensitive(item, "topic") ||
+          (avil && !cJSON_AddStringToObject(item, "payload_available", avil)) ||
+          (notavil &&
+           !cJSON_AddStringToObject(item, "payload_not_available", notavil)) ||
+          !cJSON_AddItemToArray(availability, item)) {
+        cJSON_Delete(item);
+        cJSON_Delete(availability);
+        return false;
+      }
     }
 
-    cJSON_AddItemToObject(root, "avty", avty);
+    if (!cJSON_AddItemToObject(root, "availability", availability)) {
+      cJSON_Delete(availability);
+      return false;
+    }
+
+    if (!cJSON_AddStringToObject(root, "availability_mode", "all")) {
+      return false;
+    }
+
+    return true;
   }
+
+  cJSON *avty = cJSON_CreateObject();
+  if (!avty) {
+    return false;
+  }
+
+  ha_json_set_full_topic(avty, "topic", topic_prefix, "state/connected");
+  if (!cJSON_GetObjectItemCaseSensitive(avty, "topic") ||
+      (avil && !cJSON_AddStringToObject(avty, "payload_available", avil)) ||
+      (notavil &&
+       !cJSON_AddStringToObject(avty, "payload_not_available", notavil)) ||
+      !cJSON_AddItemToObject(root, "avty", avty)) {
+    cJSON_Delete(avty);
+    return false;
+  }
+
+  return true;
 }
 
 void supla_mqtt_channel_message_provider::ha_json_set_device_info(cJSON *root) {
@@ -786,14 +832,17 @@ void supla_mqtt_channel_message_provider::ha_json_set_device_info(cJSON *root) {
 cJSON *supla_mqtt_channel_message_provider::ha_json_create_root(
     const char *topic_prefix, const char *name_if_empty,
     const char *name_second_segment, bool avil_topic, int sub_id,
-    bool set_sub_id) {
+    bool set_sub_id, const char *additional_availability_topic_suffix) {
   cJSON *root = cJSON_CreateObject();
   if (!root) {
     return NULL;
   }
 
-  if (avil_topic) {
-    ha_json_set_availability(root, topic_prefix, "true", "false");
+  if (avil_topic &&
+      !ha_json_set_availability(root, topic_prefix, "true", "false",
+                                additional_availability_topic_suffix)) {
+    cJSON_Delete(root);
+    return NULL;
   }
   ha_json_set_topic_base(root, topic_prefix);
   ha_json_set_device_info(root);
@@ -1014,6 +1063,21 @@ bool supla_mqtt_channel_message_provider::ha_sensor(
   ha_json_set_string_param(root, "state_class", state_class_str.c_str());
 
   return ha_get_message(root, "sensor", sub_id, set_sub_id, topic_name, message,
+                        message_size);
+}
+
+bool supla_mqtt_channel_message_provider::ha_general_purpose_text_sensor(
+    const char *topic_prefix, char **topic_name, void **message,
+    size_t *message_size) {
+  cJSON *root = ha_json_create_root(topic_prefix, "General purpose text", NULL,
+                                    true, 0, false, "state/value_available");
+  if (!root) {
+    return false;
+  }
+
+  ha_json_set_short_topic(root, "stat_t", "state/value");
+
+  return ha_get_message(root, "sensor", 0, false, topic_name, message,
                         message_size);
 }
 
@@ -1874,6 +1938,11 @@ bool supla_mqtt_channel_message_provider::get_home_assistant_cfgitem(
         return false;
       }
       break;
+    case SUPLA_CHANNELFNC_GENERAL_PURPOSE_TEXT:
+      if (index != 0) {
+        return false;
+      }
+      break;
     default:
       if (index != 0) {
         return false;
@@ -2035,6 +2104,9 @@ bool supla_mqtt_channel_message_provider::get_home_assistant_cfgitem(
     case SUPLA_CHANNELFNC_GENERAL_PURPOSE_METER:
     case SUPLA_CHANNELFNC_GENERAL_PURPOSE_MEASUREMENT:
       return ha_gpm(index, topic_prefix, topic_name, message, message_size);
+    case SUPLA_CHANNELFNC_GENERAL_PURPOSE_TEXT:
+      return ha_general_purpose_text_sensor(topic_prefix, topic_name, message,
+                                            message_size);
     case SUPLA_CHANNELFNC_VALVE_OPENCLOSE:
       return ha_valve(topic_prefix, topic_name, message, message_size);
   }

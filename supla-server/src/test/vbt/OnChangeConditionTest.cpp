@@ -18,16 +18,20 @@
 
 #include "OnChangeConditionTest.h"
 
+#include <cstring>
 #include <map>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 #include "device/channel_state.h"
 #include "device/extended_value/channel_em_extended_value.h"
+#include "device/extended_value/channel_general_purpose_text_extended_value.h"
 #include "device/extended_value/channel_ic_extended_value.h"
 #include "device/value/channel_binary_sensor_value.h"
 #include "device/value/channel_container_value.h"
 #include "device/value/channel_floating_point_sensor_value.h"
+#include "device/value/channel_general_purpose_text_value.h"
 #include "device/value/channel_onoff_value.h"
 #include "device/value/channel_rgbw_value.h"
 #include "device/value/channel_rs_value.h"
@@ -46,6 +50,36 @@ namespace testing {
 OnChangeConditionTest::OnChangeConditionTest() : Test() {}
 
 OnChangeConditionTest::~OnChangeConditionTest() {}
+
+static TSuplaChannelExtendedValue make_general_purpose_text_ev(
+    const string &text) {
+  TSuplaChannelExtendedValue result = {};
+  result.type = EV_TYPE_GENERAL_PURPOSE_TEXT;
+  result.size = SUPLA_GENERAL_PURPOSE_TEXT_PAYLOAD_HEADER_SIZE +
+                static_cast<unsigned int>(text.size());
+  text.copy(result.value + SUPLA_GENERAL_PURPOSE_TEXT_PAYLOAD_HEADER_SIZE,
+            text.size());
+  return result;
+}
+
+class NumericVbtValue : public supla_vbt_value {
+ public:
+  NumericVbtValue(_vbt_var_name_e supported_var_name, double value)
+      : supported_var_name(supported_var_name), value(value) {}
+
+  bool get_vbt_value(_vbt_var_name_e var_name, double *value) override {
+    if (!value || var_name != supported_var_name) {
+      return false;
+    }
+
+    *value = this->value;
+    return true;
+  }
+
+ private:
+  _vbt_var_name_e supported_var_name;
+  double value;
+};
 
 TEST_F(OnChangeConditionTest, defaults) {
   supla_vbt_on_change_condition c;
@@ -112,6 +146,412 @@ TEST_F(OnChangeConditionTest, allPredictedOperators) {
   cJSON_Delete(json);
 
   EXPECT_EQ(c.get_op(), op_gt);
+}
+
+TEST_F(OnChangeConditionTest, generalPurposeTextEqualCondition) {
+  supla_vbt_on_change_condition c;
+
+  cJSON *json = cJSON_Parse("{\"on_change_to\":{\"eq\":\"match\"}}");
+  c.apply_json_config(json);
+  cJSON_Delete(json);
+
+  TSuplaChannelExtendedValue old_ev = make_general_purpose_text_ev("before");
+  supla_channel_general_purpose_text_extended_value old_value(&old_ev);
+
+  TSuplaChannelExtendedValue new_ev = make_general_purpose_text_ev("match");
+  supla_channel_general_purpose_text_extended_value new_value(&new_ev);
+
+  EXPECT_TRUE(c.is_condition_met(&old_value, &new_value));
+}
+
+TEST_F(OnChangeConditionTest,
+       generalPurposeTextStandardValueIsSequenceCounter) {
+  const _supla_int64_t sequence = 42;
+  char raw[SUPLA_CHANNELVALUE_SIZE] = {};
+  std::memcpy(raw, &sequence, sizeof(sequence));
+  supla_channel_general_purpose_text_value value(raw);
+
+  double numeric_value = 0;
+  EXPECT_TRUE(value.get_vbt_value(var_name_none, &numeric_value));
+  EXPECT_EQ(static_cast<double>(sequence), numeric_value);
+
+  string text_value;
+  EXPECT_FALSE(value.get_vbt_text_value(var_name_none, &text_value));
+
+  nlohmann::json template_data = value.get_template_data();
+  ASSERT_TRUE(template_data["value"].is_number_integer());
+  EXPECT_EQ(sequence, template_data["value"].get<_supla_int64_t>());
+}
+
+TEST_F(OnChangeConditionTest, generalPurposeTextBooleanWordCondition) {
+  supla_vbt_on_change_condition c;
+
+  cJSON *json = cJSON_Parse("{\"on_change_to\":{\"eq\":\"on\"}}");
+  c.apply_json_config(json);
+  cJSON_Delete(json);
+
+  const string old_text = "off";
+  TSuplaChannelExtendedValue old_ev =
+      make_general_purpose_text_ev(old_text);
+  supla_channel_general_purpose_text_extended_value old_value(&old_ev);
+
+  const string new_text = "on";
+  TSuplaChannelExtendedValue new_ev =
+      make_general_purpose_text_ev(new_text);
+  supla_channel_general_purpose_text_extended_value new_value(&new_ev);
+
+  EXPECT_TRUE(c.is_condition_met(&old_value, &new_value));
+}
+
+TEST_F(OnChangeConditionTest, generalPurposeTextOtherBooleanWordsCondition) {
+  const vector<string> words = {"off", "open", "closed", "hi", "lo", "low"};
+
+  for (const string &word : words) {
+    supla_vbt_on_change_condition c;
+
+    const string config =
+        "{\"on_change_to\":{\"eq\":\"" + word + "\"}}";
+    cJSON *json = cJSON_Parse(config.c_str());
+    c.apply_json_config(json);
+    cJSON_Delete(json);
+
+    TSuplaChannelExtendedValue old_ev =
+        make_general_purpose_text_ev("before");
+    supla_channel_general_purpose_text_extended_value old_value(&old_ev);
+
+    TSuplaChannelExtendedValue new_ev = make_general_purpose_text_ev(word);
+    supla_channel_general_purpose_text_extended_value new_value(&new_ev);
+
+    EXPECT_TRUE(c.is_condition_met(&old_value, &new_value)) << word;
+  }
+}
+
+TEST_F(OnChangeConditionTest, generalPurposeTextExtendedValueKeepsFullPayload) {
+  const string text(SUPLA_GENERAL_PURPOSE_TEXT_MAX_SIZE, 'y');
+  TSuplaChannelExtendedValue ev = make_general_purpose_text_ev(text);
+  supla_channel_general_purpose_text_extended_value value(&ev);
+  string decoded_text;
+  ASSERT_TRUE(value.get_text(&decoded_text));
+  EXPECT_EQ(text, decoded_text);
+}
+
+TEST_F(OnChangeConditionTest, generalPurposeTextValidUtf8PayloadIsAvailable) {
+  const string text =
+      "\xc3\xa9"
+      "\xe2\x82\xac"
+      "\xf0\x9f\x8c\x8d";
+  TSuplaChannelExtendedValue ev = make_general_purpose_text_ev(text);
+  supla_channel_general_purpose_text_extended_value value(&ev);
+
+  string decoded_text;
+  ASSERT_TRUE(value.get_text(&decoded_text));
+  EXPECT_EQ(text, decoded_text);
+}
+
+TEST_F(OnChangeConditionTest, generalPurposeTextPayloadMetadataIsIndependent) {
+  TSuplaChannelExtendedValue ev = make_general_purpose_text_ev("text");
+  ev.value[1] = 7;
+  ev.value[2] = 1;
+  ev.value[3] = 2;
+  supla_channel_general_purpose_text_extended_value value(&ev);
+
+  string decoded_text;
+  ASSERT_TRUE(value.get_text(&decoded_text));
+  EXPECT_EQ("text", decoded_text);
+}
+
+TEST_F(OnChangeConditionTest, generalPurposeTextEmptyPayloadIsValid) {
+  TSuplaChannelExtendedValue ev = make_general_purpose_text_ev("");
+  supla_channel_general_purpose_text_extended_value value(&ev);
+
+  string decoded_text = "stale";
+  ASSERT_TRUE(value.get_text(&decoded_text));
+  EXPECT_TRUE(decoded_text.empty());
+  ASSERT_TRUE(value.get_vbt_text_value(var_name_none, &decoded_text));
+  EXPECT_TRUE(decoded_text.empty());
+
+  nlohmann::json template_data = value.get_template_data();
+  ASSERT_TRUE(template_data["value"].is_string());
+  EXPECT_TRUE(template_data["value"].get<string>().empty());
+}
+
+TEST_F(OnChangeConditionTest, generalPurposeTextInvalidPayloadIsUnavailable) {
+  const auto expect_invalid_payload = [](const TSuplaChannelExtendedValue &ev) {
+    supla_channel_general_purpose_text_extended_value value(&ev);
+    string decoded_text;
+    EXPECT_FALSE(value.get_text(&decoded_text));
+    EXPECT_FALSE(value.get_vbt_text_value(var_name_none, &decoded_text));
+    EXPECT_TRUE(value.get_template_data()["value"].is_null());
+  };
+
+  TSuplaChannelExtendedValue ev = make_general_purpose_text_ev("text");
+  ev.value[0] = 1;
+  expect_invalid_payload(ev);
+
+  ev = make_general_purpose_text_ev("text");
+  ev.size = SUPLA_GENERAL_PURPOSE_TEXT_PAYLOAD_HEADER_SIZE - 1;
+  expect_invalid_payload(ev);
+
+  ev = make_general_purpose_text_ev("");
+  ev.size = SUPLA_GENERAL_PURPOSE_TEXT_PAYLOAD_HEADER_SIZE +
+            SUPLA_GENERAL_PURPOSE_TEXT_MAX_SIZE + 1;
+  expect_invalid_payload(ev);
+
+  ev = make_general_purpose_text_ev("text");
+  ev.type = EV_TYPE_MULTI_VALUE;
+  expect_invalid_payload(ev);
+
+  ev = make_general_purpose_text_ev(string("a\0b", 3));
+  expect_invalid_payload(ev);
+
+  ev = make_general_purpose_text_ev(string("\xc3\x28", 2));
+  expect_invalid_payload(ev);
+}
+
+TEST_F(OnChangeConditionTest,
+       generalPurposeTextFirstValidEmptyValueMatchesAfterInvalidPayload) {
+  supla_vbt_on_change_condition condition;
+
+  cJSON *json = cJSON_Parse("{\"on_change_to\":{\"eq\":\"\"}}");
+  condition.apply_json_config(json);
+  cJSON_Delete(json);
+
+  TSuplaChannelExtendedValue invalid_ev = make_general_purpose_text_ev("");
+  invalid_ev.value[0] = 1;
+  supla_channel_general_purpose_text_extended_value invalid_value(&invalid_ev);
+
+  TSuplaChannelExtendedValue empty_ev = make_general_purpose_text_ev("");
+  supla_channel_general_purpose_text_extended_value empty_value(&empty_ev);
+
+  EXPECT_TRUE(condition.is_condition_met(&invalid_value, &empty_value));
+}
+
+TEST_F(OnChangeConditionTest,
+       generalPurposeTextInvalidNewPayloadCancelsDelayedOnChange) {
+  supla_vbt_on_change_condition condition;
+
+  cJSON *json = cJSON_Parse("{\"on_change\":{\"duration_sec\":1}}");
+  condition.apply_json_config(json);
+  cJSON_Delete(json);
+
+  TSuplaChannelExtendedValue old_ev = make_general_purpose_text_ev("old");
+  supla_channel_general_purpose_text_extended_value old_value(&old_ev);
+  TSuplaChannelExtendedValue new_ev = make_general_purpose_text_ev("new");
+  supla_channel_general_purpose_text_extended_value new_value(&new_ev);
+
+  _supla_int64_t milliseconds_left = 0;
+  ASSERT_TRUE(
+      condition.is_condition_met(&old_value, &new_value, &milliseconds_left));
+  ASSERT_GT(milliseconds_left, 0);
+
+  TSuplaChannelExtendedValue invalid_ev = make_general_purpose_text_ev("bad");
+  invalid_ev.value[0] = 1;
+  supla_channel_general_purpose_text_extended_value invalid_value(&invalid_ev);
+
+  EXPECT_FALSE(condition.is_condition_met(&new_value, &invalid_value,
+                                          &milliseconds_left));
+  EXPECT_EQ(milliseconds_left, 0);
+  EXPECT_FALSE(condition.is_condition_met(&milliseconds_left));
+  EXPECT_EQ(milliseconds_left, 0);
+}
+
+TEST_F(OnChangeConditionTest,
+       unrelatedPropertyDoesNotCancelDelayedTextCondition) {
+  supla_vbt_on_change_condition condition;
+
+  cJSON *json =
+      cJSON_Parse("{\"on_change_to\":{\"eq\":\"match\",\"duration_sec\":1}}");
+  condition.apply_json_config(json);
+  cJSON_Delete(json);
+
+  TSuplaChannelExtendedValue old_ev = make_general_purpose_text_ev("before");
+  supla_channel_general_purpose_text_extended_value old_value(&old_ev);
+  TSuplaChannelExtendedValue match_ev = make_general_purpose_text_ev("match");
+  supla_channel_general_purpose_text_extended_value match_value(&match_ev);
+
+  _supla_int64_t milliseconds_left = 0;
+  ASSERT_TRUE(
+      condition.is_condition_met(&old_value, &match_value, &milliseconds_left));
+  ASSERT_GT(milliseconds_left, 0);
+
+  NumericVbtValue old_battery_value(var_name_battery_level, 80);
+  NumericVbtValue new_battery_value(var_name_battery_level, 79);
+  EXPECT_FALSE(condition.is_condition_met(
+      &old_battery_value, &new_battery_value, &milliseconds_left));
+  EXPECT_FALSE(condition.is_condition_met(&milliseconds_left));
+  EXPECT_GT(milliseconds_left, 0);
+}
+
+TEST_F(OnChangeConditionTest,
+       generalPurposeTextOnChangeRemainsPendingWhenValueDoesNotChange) {
+  supla_vbt_on_change_condition condition;
+
+  cJSON *json = cJSON_Parse("{\"on_change\":{\"duration_sec\":1}}");
+  condition.apply_json_config(json);
+  cJSON_Delete(json);
+
+  TSuplaChannelExtendedValue old_ev = make_general_purpose_text_ev("before");
+  supla_channel_general_purpose_text_extended_value old_value(&old_ev);
+  TSuplaChannelExtendedValue changed_ev = make_general_purpose_text_ev("after");
+  supla_channel_general_purpose_text_extended_value changed_value(&changed_ev);
+
+  _supla_int64_t milliseconds_left = 0;
+  ASSERT_TRUE(condition.is_condition_met(&old_value, &changed_value,
+                                         &milliseconds_left));
+  ASSERT_GT(milliseconds_left, 0);
+
+  TSuplaChannelExtendedValue unchanged_ev =
+      make_general_purpose_text_ev("after");
+  supla_channel_general_purpose_text_extended_value unchanged_value(
+      &unchanged_ev);
+  EXPECT_FALSE(condition.is_condition_met(&changed_value, &unchanged_value,
+                                          &milliseconds_left));
+  EXPECT_GT(milliseconds_left, 0);
+  EXPECT_FALSE(condition.is_condition_met(&milliseconds_left));
+  EXPECT_GT(milliseconds_left, 0);
+}
+
+TEST_F(OnChangeConditionTest,
+       textComparisonDoesNotFallBackToNumericConnectedValue) {
+  supla_vbt_on_change_condition condition;
+
+  cJSON *json = cJSON_Parse(
+      "{\"on_change_to\":{\"eq\":\"not-a-number\",\"name\":\"connected\"}}");
+  condition.apply_json_config(json);
+  cJSON_Delete(json);
+
+  NumericVbtValue old_value(var_name_connected, 1);
+  NumericVbtValue new_value(var_name_connected, 0);
+  EXPECT_FALSE(condition.is_condition_met(&old_value, &new_value));
+}
+
+TEST_F(OnChangeConditionTest, generalPurposeTextOnChangeCondition) {
+  supla_vbt_on_change_condition c;
+
+  cJSON *json = cJSON_Parse("{\"on_change\":{}}");
+  c.apply_json_config(json);
+  cJSON_Delete(json);
+
+  TSuplaChannelExtendedValue old_ev = make_general_purpose_text_ev("old");
+  supla_channel_general_purpose_text_extended_value old_value(&old_ev);
+
+  TSuplaChannelExtendedValue new_ev = make_general_purpose_text_ev("new");
+  supla_channel_general_purpose_text_extended_value new_value(&new_ev);
+
+  EXPECT_TRUE(c.is_condition_met(&old_value, &new_value));
+}
+
+TEST_F(OnChangeConditionTest, generalPurposeTextOnChangeDelayedCondition) {
+  supla_vbt_on_change_condition c;
+
+  cJSON *json = cJSON_Parse("{\"on_change\":{\"duration_sec\":1}}");
+  c.apply_json_config(json);
+  cJSON_Delete(json);
+
+  TSuplaChannelExtendedValue old_ev = make_general_purpose_text_ev("old");
+  supla_channel_general_purpose_text_extended_value old_value(&old_ev);
+
+  TSuplaChannelExtendedValue new_ev = make_general_purpose_text_ev("new");
+  supla_channel_general_purpose_text_extended_value new_value(&new_ev);
+
+  _supla_int64_t milliseconds_left = 0;
+  EXPECT_TRUE(c.is_condition_met(&old_value, &new_value, &milliseconds_left));
+  EXPECT_GT(milliseconds_left, 0);
+
+  usleep(1100000);
+
+  milliseconds_left = 0;
+  EXPECT_TRUE(c.is_condition_met(&milliseconds_left));
+  EXPECT_LE(milliseconds_left, 0);
+  EXPECT_FALSE(c.is_condition_met(&milliseconds_left));
+}
+
+TEST_F(OnChangeConditionTest,
+       generalPurposeTextOnChangeDelayedConditionRespectsTimeAfterNextChange) {
+  supla_vbt_on_change_condition c;
+
+  cJSON *json = cJSON_Parse("{\"on_change\":{\"duration_sec\":1}}");
+  c.apply_json_config(json);
+  cJSON_Delete(json);
+
+  TSuplaChannelExtendedValue old_ev = make_general_purpose_text_ev("A");
+  supla_channel_general_purpose_text_extended_value old_value(&old_ev);
+
+  TSuplaChannelExtendedValue new_ev = make_general_purpose_text_ev("B");
+  supla_channel_general_purpose_text_extended_value new_value(&new_ev);
+
+  _supla_int64_t milliseconds_left = 0;
+  EXPECT_TRUE(c.is_condition_met(&old_value, &new_value, &milliseconds_left));
+  EXPECT_GT(milliseconds_left, 0);
+
+  usleep(600000);
+
+  TSuplaChannelExtendedValue newer_ev = make_general_purpose_text_ev("C");
+  supla_channel_general_purpose_text_extended_value newer_value(&newer_ev);
+
+  milliseconds_left = 0;
+  EXPECT_TRUE(c.is_condition_met(&new_value, &newer_value, &milliseconds_left));
+  EXPECT_GT(milliseconds_left, 0);
+
+  usleep(600000);
+  milliseconds_left = 0;
+  EXPECT_FALSE(c.is_condition_met(&milliseconds_left));
+  EXPECT_GT(milliseconds_left, 0);
+
+  usleep(500000);
+  milliseconds_left = 0;
+  EXPECT_TRUE(c.is_condition_met(&milliseconds_left));
+  EXPECT_LE(milliseconds_left, 0);
+}
+
+TEST_F(OnChangeConditionTest,
+       generalPurposeTextEqualDelayedConditionRespectsValueAndTime) {
+  supla_vbt_on_change_condition c;
+
+  cJSON *json =
+      cJSON_Parse("{\"on_change_to\":{\"eq\":\"match\",\"duration_sec\":1}}");
+  c.apply_json_config(json);
+  cJSON_Delete(json);
+
+  TSuplaChannelExtendedValue old_ev = make_general_purpose_text_ev("before");
+  supla_channel_general_purpose_text_extended_value old_value(&old_ev);
+
+  TSuplaChannelExtendedValue wrong_ev = make_general_purpose_text_ev("wrong");
+  supla_channel_general_purpose_text_extended_value wrong_value(&wrong_ev);
+
+  _supla_int64_t milliseconds_left = 0;
+  EXPECT_FALSE(
+      c.is_condition_met(&old_value, &wrong_value, &milliseconds_left));
+
+  TSuplaChannelExtendedValue match_ev = make_general_purpose_text_ev("match");
+  supla_channel_general_purpose_text_extended_value match_value(&match_ev);
+
+  milliseconds_left = 0;
+  EXPECT_TRUE(c.is_condition_met(&old_value, &match_value, &milliseconds_left));
+  EXPECT_GT(milliseconds_left, 0);
+
+  usleep(500000);
+
+  TSuplaChannelExtendedValue other_ev = make_general_purpose_text_ev("other");
+  supla_channel_general_purpose_text_extended_value other_value(&other_ev);
+
+  milliseconds_left = 0;
+  EXPECT_FALSE(
+      c.is_condition_met(&match_value, &other_value, &milliseconds_left));
+
+  usleep(700000);
+  milliseconds_left = 0;
+  EXPECT_FALSE(c.is_condition_met(&milliseconds_left));
+
+  milliseconds_left = 0;
+  EXPECT_TRUE(
+      c.is_condition_met(&other_value, &match_value, &milliseconds_left));
+  EXPECT_GT(milliseconds_left, 0);
+
+  usleep(1100000);
+  milliseconds_left = 0;
+  EXPECT_TRUE(c.is_condition_met(&milliseconds_left));
+  EXPECT_LE(milliseconds_left, 0);
 }
 
 TEST_F(OnChangeConditionTest, onChangeTo_allPredictedVarNames) {
@@ -2548,6 +2988,115 @@ TEST_F(OnChangeConditionTest, containerWithInvalidSensorState) {
 
     EXPECT_TRUE(c.is_condition_met(&oldv, &newv));
   }
+}
+
+TEST_F(OnChangeConditionTest, boolValues_closedAndOpenAliases) {
+  supla_vbt_on_change_condition c;
+
+  cJSON *json = cJSON_Parse("{\"on_change_to\":{\"eq\":\"closed\"}}");
+  c.apply_json_config(json);
+  cJSON_Delete(json);
+
+  EXPECT_EQ(c.get_op(), op_eq);
+  EXPECT_EQ(c.get_value(), 1);
+
+  json = cJSON_Parse("{\"on_change_to\":{\"eq\":\"open\"}}");
+  c.apply_json_config(json);
+  cJSON_Delete(json);
+
+  EXPECT_EQ(c.get_op(), op_eq);
+  EXPECT_EQ(c.get_value(), 0);
+}
+
+TEST_F(OnChangeConditionTest, invalidStringOperatorResetsCondition) {
+  supla_vbt_on_change_condition c;
+
+  cJSON *json = cJSON_Parse("{\"on_change_to\":{\"gt\":\"match\"}}");
+  c.apply_json_config(json);
+  cJSON_Delete(json);
+
+  EXPECT_EQ(c.get_op(), op_unknown);
+
+  supla_channel_floating_point_sensor_value oldv(SUPLA_CHANNELFNC_WEIGHTSENSOR),
+      newv(SUPLA_CHANNELFNC_WEIGHTSENSOR);
+  oldv.set_value(1);
+  newv.set_value(2);
+
+  EXPECT_FALSE(c.is_condition_met(&oldv, &newv));
+}
+
+TEST_F(OnChangeConditionTest, invalidResumeConfigResetsCondition) {
+  supla_vbt_on_change_condition c;
+
+  cJSON *json = cJSON_Parse(
+      "{\"on_change_to\":{\"eq\":1,\"resume\":{\"eq\":\"match\"}}}");
+  c.apply_json_config(json);
+  cJSON_Delete(json);
+
+  EXPECT_EQ(c.get_op(), op_unknown);
+
+  json = cJSON_Parse("{\"on_change_to\":{\"eq\":1,\"resume\":{}}}");
+  c.apply_json_config(json);
+  cJSON_Delete(json);
+
+  EXPECT_EQ(c.get_op(), op_unknown);
+}
+
+TEST_F(OnChangeConditionTest, missingConditionConfigReturnsFalse) {
+  supla_vbt_on_change_condition c;
+
+  cJSON *json = cJSON_Parse("{}");
+  c.apply_json_config(json);
+  cJSON_Delete(json);
+
+  supla_channel_floating_point_sensor_value oldv(SUPLA_CHANNELFNC_WEIGHTSENSOR),
+      newv(SUPLA_CHANNELFNC_WEIGHTSENSOR);
+  oldv.set_value(1);
+  newv.set_value(2);
+
+  EXPECT_FALSE(c.is_condition_met(&oldv, &newv));
+}
+
+TEST_F(OnChangeConditionTest, nullValuesReturnFalse) {
+  supla_vbt_on_change_condition c;
+
+  cJSON *json = cJSON_Parse("{\"on_change\":{}}");
+  c.apply_json_config(json);
+  cJSON_Delete(json);
+
+  supla_channel_floating_point_sensor_value value(
+      SUPLA_CHANNELFNC_WEIGHTSENSOR);
+  value.set_value(1);
+
+  EXPECT_FALSE(c.is_condition_met(nullptr, &value));
+  EXPECT_FALSE(c.is_condition_met(&value, nullptr));
+  EXPECT_FALSE(c.is_condition_met(nullptr, nullptr));
+}
+
+TEST_F(OnChangeConditionTest,
+       delayedOnChangeRemainsPendingWhenValueDoesNotChange) {
+  supla_vbt_on_change_condition c;
+
+  cJSON *json = cJSON_Parse("{\"on_change\":{\"duration_sec\":1}}");
+  c.apply_json_config(json);
+  cJSON_Delete(json);
+
+  supla_channel_floating_point_sensor_value oldv(SUPLA_CHANNELFNC_WEIGHTSENSOR),
+      newv(SUPLA_CHANNELFNC_WEIGHTSENSOR);
+  oldv.set_value(1);
+  newv.set_value(2);
+
+  _supla_int64_t milliseconds_left = 0;
+  EXPECT_TRUE(c.is_condition_met(&oldv, &newv, &milliseconds_left));
+  EXPECT_GT(milliseconds_left, 0);
+
+  oldv.set_value(2);
+  newv.set_value(2);
+  EXPECT_FALSE(c.is_condition_met(&oldv, &newv, &milliseconds_left));
+  EXPECT_GT(milliseconds_left, 0);
+
+  EXPECT_FALSE(c.is_condition_met(&milliseconds_left));
+  EXPECT_GT(milliseconds_left, 0);
 }
 
 }  // namespace testing
