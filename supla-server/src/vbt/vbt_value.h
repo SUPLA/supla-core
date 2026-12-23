@@ -94,6 +94,7 @@ class supla_vbt_value {
   virtual bool get_vbt_value(_vbt_var_name_e var_name, double *value);
   virtual bool get_vbt_text_value(_vbt_var_name_e var_name,
                                   std::string *value);
+  virtual bool supports_vbt_text_value(_vbt_var_name_e var_name) const;
   virtual nlohmann::json get_template_data(void);
 };
 

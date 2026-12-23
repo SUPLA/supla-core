@@ -18,9 +18,9 @@
 
 #include "vbt_scheduler.h"
 
+#include <algorithm>
 #include <memory>
 #include <string>
-#include <unordered_set>
 #include <vector>
 
 #include "actions/action_executor.h"
@@ -138,21 +138,17 @@ void supla_vbt_scheduler::erase(
 void supla_vbt_scheduler::add_delayed(
     const std::vector<supla_vbt_condition_result> &delayed) {
   lck_lock(lck);
-  std::unordered_set<std::shared_ptr<supla_value_based_trigger>> existing;
-  existing.reserve(this->delayed.size() + delayed.size());
-
-  for (const auto &item : this->delayed) {
+  for (const auto &item : delayed) {
     auto trigger = item.get_trigger();
-    existing.insert(trigger);
-  }
-
-  for (auto &item : delayed) {
-    auto trigger = item.get_trigger();
-    auto result = existing.insert(trigger);
-
-    bool inserted = result.second;
-    if (inserted) {
+    auto existing =
+        std::find_if(this->delayed.begin(), this->delayed.end(),
+                     [&trigger](const supla_vbt_condition_result &pending) {
+                       return pending.get_trigger() == trigger;
+                     });
+    if (existing == this->delayed.end()) {
       this->delayed.push_back(item);
+    } else {
+      *existing = item;
     }
   }
   lck_unlock(lck);

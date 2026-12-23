@@ -34,6 +34,7 @@ class supla_channel_general_purpose_text_extended_value
 
   bool get_vbt_text_value(_vbt_var_name_e var_name,
                           std::string *value) override;
+  bool supports_vbt_text_value(_vbt_var_name_e var_name) const override;
   nlohmann::json get_template_data(void) override;
   bool get_text(std::string *text);
   static bool is_ev_type_supported(char type);

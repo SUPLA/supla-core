@@ -51,6 +51,20 @@ This repository is **not** intended as a tutorial for setting up a production SU
 
 See [`how-protocol-works.md`](./how-protocol-works.md) for an overview of the SUPLA communication protocol.
 
+### MQTT state topics
+
+SUPLA publishes channel state under `devices/{device_id}/channels/{channel_id}/state/`.
+
+#### General Purpose Text channels
+
+General Purpose Text values are published as raw UTF-8, without base64 encoding:
+
+* `value` contains non-empty text. An empty value is published as a zero-byte retained payload, which clears the previous retained value.
+* `value_available` is `true` for valid text, including an empty value, and `false` when the text value is missing or invalid.
+* `connected` reports device connectivity and remains the offline indicator; it is separate from text availability.
+
+Consumers should subscribe to both `value` and `value_available`. An empty value has no retained state payload, so Home Assistant may show its state as unknown until a non-empty value is published, even though the channel is available.
+
 ---
 
 ## Contributing
@@ -67,4 +81,3 @@ Please read:
 ## License
 
 This project is licensed under the **GPL-2.0** license.
-

@@ -31,6 +31,7 @@ class supla_vbt_on_change_condition {
  private:
   double value;
   std::string text_value;
+  bool saved_old_text_available;
   _vbt_var_name_e var_name;
   _vbt_operator_e op;
   _vbt_operator_e resume_op;
@@ -51,12 +52,13 @@ class supla_vbt_on_change_condition {
                         double expected);
   bool is_condition_met(_vbt_operator_e op, const std::string &old_value,
                         const std::string &new_value,
-                        const std::string &expected);
+                        const std::string &expected, bool old_value_available);
   bool is_condition_met(double old_value, double new_value,
                         _supla_int64_t *milliseconds_left);
   bool is_condition_met(const std::string &old_value,
                         const std::string &new_value,
-                        _supla_int64_t *milliseconds_left);
+                        _supla_int64_t *milliseconds_left,
+                        bool old_value_available);
   _supla_int64_t ms_left(const struct timeval &now);
 
  public:

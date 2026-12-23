@@ -39,6 +39,7 @@ supla_vbt_on_change_condition::supla_vbt_on_change_condition(void) {
   duration_sec = 0;
   saved_old_value = 0;
   saved_old_text.clear();
+  saved_old_text_available = false;
   condition_met_at = {};
 }
 
@@ -71,6 +72,7 @@ void supla_vbt_on_change_condition::apply_json_config(cJSON *json) {
   text_value.clear();
   text_comparison = false;
   saved_old_text.clear();
+  saved_old_text_available = false;
 
   cJSON *root = cJSON_GetObjectItem(json, "on_change");
   on_change = root != nullptr;
@@ -255,8 +257,9 @@ bool supla_vbt_on_change_condition::is_condition_met(_vbt_operator_e op,
 
 bool supla_vbt_on_change_condition::is_condition_met(
     _vbt_operator_e op, const std::string &old_value,
-    const std::string &new_value, const std::string &expected) {
-  if (old_value == new_value) {
+    const std::string &new_value, const std::string &expected,
+    bool old_value_available) {
+  if (old_value_available && old_value == new_value) {
     return false;
   }
 
@@ -289,7 +292,15 @@ bool supla_vbt_on_change_condition::is_condition_met(
       return true;
     }
 
-    condition_met_at = {};
+    if (duration_sec > 0 && condition_met_at.tv_sec) {
+      struct timeval now;
+      gettimeofday(&now, nullptr);
+      if (milliseconds_left) {
+        *milliseconds_left = ms_left(now);
+      }
+      return false;
+    }
+
     return false;
   }
 
@@ -326,13 +337,13 @@ bool supla_vbt_on_change_condition::is_condition_met(
 
 bool supla_vbt_on_change_condition::is_condition_met(
     const std::string &old_value, const std::string &new_value,
-    _supla_int64_t *milliseconds_left) {
+    _supla_int64_t *milliseconds_left, bool old_value_available) {
   if (milliseconds_left) {
     *milliseconds_left = 0;
   }
 
   if (on_change) {
-    if (old_value != new_value) {
+    if (!old_value_available || old_value != new_value) {
       if (duration_sec > 0) {
         struct timeval now;
         gettimeofday(&now, nullptr);
@@ -350,7 +361,15 @@ bool supla_vbt_on_change_condition::is_condition_met(
       return true;
     }
 
-    condition_met_at = {};
+    if (duration_sec > 0 && condition_met_at.tv_sec) {
+      struct timeval now;
+      gettimeofday(&now, nullptr);
+      if (milliseconds_left) {
+        *milliseconds_left = ms_left(now);
+      }
+      return false;
+    }
+
     return false;
   }
 
@@ -358,13 +377,16 @@ bool supla_vbt_on_change_condition::is_condition_met(
     return false;
   } else if (is_condition_met(
                  op, condition_met_at.tv_sec ? saved_old_text : old_value,
-                 new_value, text_value)) {
+                 new_value, text_value,
+                 condition_met_at.tv_sec ? saved_old_text_available
+                                         : old_value_available)) {
     struct timeval now;
     gettimeofday(&now, nullptr);
 
     if (duration_sec > 0) {
       if (!condition_met_at.tv_sec) {
         saved_old_text = old_value;
+        saved_old_text_available = old_value_available;
         condition_met_at = now;
         condition_met_at.tv_sec += duration_sec;
       }
@@ -378,18 +400,41 @@ bool supla_vbt_on_change_condition::is_condition_met(
   }
 
   condition_met_at = {};
+  saved_old_text_available = false;
   return false;
 }
 
 bool supla_vbt_on_change_condition::is_condition_met(
     supla_vbt_value *old_value, supla_vbt_value *new_value,
     _supla_int64_t *milliseconds_left) {
+  if (milliseconds_left) {
+    *milliseconds_left = 0;
+  }
+
   if (!on_change && op == op_unknown) {
     return false;
   }
 
   if (!old_value || !new_value) {
     return false;
+  }
+
+  if (text_comparison) {
+    std::string old_text;
+    std::string new_text;
+    const bool old_text_available =
+        old_value->get_vbt_text_value(var_name, &old_text);
+    if (!new_value->get_vbt_text_value(var_name, &new_text)) {
+      if (new_value->supports_vbt_text_value(var_name)) {
+        condition_met_at = {};
+        saved_old_text.clear();
+        saved_old_text_available = false;
+      }
+      return false;
+    }
+
+    return is_condition_met(old_text, new_text, milliseconds_left,
+                            old_text_available);
   }
 
   double oldv = 0;
@@ -401,12 +446,19 @@ bool supla_vbt_on_change_condition::is_condition_met(
   if (!old_numeric || !new_numeric) {
     std::string old_text;
     std::string new_text;
-    if (!old_value->get_vbt_text_value(var_name, &old_text) ||
-        !new_value->get_vbt_text_value(var_name, &new_text)) {
+    const bool old_text_available =
+        old_value->get_vbt_text_value(var_name, &old_text);
+    if (!new_value->get_vbt_text_value(var_name, &new_text)) {
+      if (new_value->supports_vbt_text_value(var_name)) {
+        condition_met_at = {};
+        saved_old_text.clear();
+        saved_old_text_available = false;
+      }
       return false;
     }
 
-    return is_condition_met(old_text, new_text, milliseconds_left);
+    return is_condition_met(old_text, new_text, milliseconds_left,
+                            old_text_available);
   }
 
   return is_condition_met(oldv, newv, milliseconds_left);

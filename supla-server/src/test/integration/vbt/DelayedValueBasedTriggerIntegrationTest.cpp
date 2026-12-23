@@ -45,6 +45,25 @@ TSuplaChannelExtendedValue make_general_purpose_text_extended_value(
   return result;
 }
 
+class GeneralPurposeTextValueWithTemplateData
+    : public supla_channel_general_purpose_text_extended_value {
+ public:
+  GeneralPurposeTextValueWithTemplateData(
+      const TSuplaChannelExtendedValue *value, int revision)
+      : supla_channel_general_purpose_text_extended_value(value),
+        revision(revision) {}
+
+  nlohmann::json get_template_data(void) override {
+    nlohmann::json result =
+        supla_channel_general_purpose_text_extended_value::get_template_data();
+    result["revision"] = revision;
+    return result;
+  }
+
+ private:
+  int revision;
+};
+
 }  // namespace
 
 DelayedValueBasedTriggerIntegrationTest::
@@ -363,6 +382,38 @@ TEST_F(DelayedValueBasedTriggerIntegrationTest,
                 fire_time.get() - start)
                 .count();
   EXPECT_GE(ms, 1000);
+}
+
+TEST_F(DelayedValueBasedTriggerIntegrationTest,
+       generalPurposeTextDelayedNotificationUsesLatestTemplateData) {
+  runSqlScript("AddDelayedGeneralPurposeTextValueBasedTrigger.sql");
+  triggers->load();
+
+  auto old_raw = make_general_purpose_text_extended_value("before");
+  supla_channel_general_purpose_text_extended_value old_value(&old_raw);
+  auto match_raw = make_general_purpose_text_extended_value("match");
+  GeneralPurposeTextValueWithTemplateData first_match(&match_raw, 1);
+  GeneralPurposeTextValueWithTemplateData latest_match(&match_raw, 2);
+
+  auto fire_promise =
+      std::make_shared<std::promise<std::chrono::steady_clock::time_point>>();
+  auto fire_time = fire_promise->get_future();
+  EXPECT_CALL(*actionExecutor, send(_, _))
+      .WillOnce([fire_promise](const supla_caller &caller,
+                               nlohmann::json *template_data) {
+        ASSERT_NE(template_data, nullptr);
+        EXPECT_EQ((*template_data)["revision"].get<int>(), 2);
+        fire_promise->set_value(std::chrono::steady_clock::now());
+      });
+
+  triggers->on_value_changed(supla_caller(ctIPC), 320, &old_value, &first_match,
+                             actionExecutor, propertyGetter);
+  usleep(300000);
+  triggers->on_value_changed(supla_caller(ctIPC), 320, &first_match,
+                             &latest_match, actionExecutor, propertyGetter);
+
+  EXPECT_EQ(fire_time.wait_for(std::chrono::seconds(3)),
+            std::future_status::ready);
 }
 
 TEST_F(DelayedValueBasedTriggerIntegrationTest,

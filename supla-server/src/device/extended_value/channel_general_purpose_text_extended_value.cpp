@@ -27,6 +27,69 @@
 
 using std::string;
 
+namespace {
+
+bool is_valid_utf8(const char *text, size_t size) {
+  const auto is_continuation = [](unsigned char byte) {
+    return (byte & 0xc0) == 0x80;
+  };
+
+  for (size_t i = 0; i < size;) {
+    const unsigned char first = static_cast<unsigned char>(text[i]);
+    if (first <= 0x7f) {
+      ++i;
+      continue;
+    }
+
+    const size_t remaining = size - i;
+    if (first >= 0xc2 && first <= 0xdf) {
+      if (remaining < 2 ||
+          !is_continuation(static_cast<unsigned char>(text[i + 1]))) {
+        return false;
+      }
+      i += 2;
+      continue;
+    }
+
+    if (first >= 0xe0 && first <= 0xef) {
+      if (remaining < 3) {
+        return false;
+      }
+      const unsigned char second = static_cast<unsigned char>(text[i + 1]);
+      const unsigned char third = static_cast<unsigned char>(text[i + 2]);
+      if (!is_continuation(second) || !is_continuation(third) ||
+          (first == 0xe0 && second < 0xa0) ||
+          (first == 0xed && second > 0x9f)) {
+        return false;
+      }
+      i += 3;
+      continue;
+    }
+
+    if (first >= 0xf0 && first <= 0xf4) {
+      if (remaining < 4) {
+        return false;
+      }
+      const unsigned char second = static_cast<unsigned char>(text[i + 1]);
+      const unsigned char third = static_cast<unsigned char>(text[i + 2]);
+      const unsigned char fourth = static_cast<unsigned char>(text[i + 3]);
+      if (!is_continuation(second) || !is_continuation(third) ||
+          !is_continuation(fourth) || (first == 0xf0 && second < 0x90) ||
+          (first == 0xf4 && second > 0x8f)) {
+        return false;
+      }
+      i += 4;
+      continue;
+    }
+
+    return false;
+  }
+
+  return true;
+}
+
+}  // namespace
+
 supla_channel_general_purpose_text_extended_value::
     supla_channel_general_purpose_text_extended_value()
     : supla_abstract_channel_extended_value() {}
@@ -54,6 +117,11 @@ bool supla_channel_general_purpose_text_extended_value::get_vbt_text_value(
   }
 
   return get_text(value);
+}
+
+bool supla_channel_general_purpose_text_extended_value::supports_vbt_text_value(
+    _vbt_var_name_e var_name) const {
+  return var_name == var_name_none;
 }
 
 nlohmann::json
@@ -95,8 +163,17 @@ bool supla_channel_general_purpose_text_extended_value::get_text(
     return false;
   }
 
-  text->assign(ev.value + SUPLA_GENERAL_PURPOSE_TEXT_PAYLOAD_HEADER_SIZE,
-               size - SUPLA_GENERAL_PURPOSE_TEXT_PAYLOAD_HEADER_SIZE);
+  const char *payload =
+      ev.value + SUPLA_GENERAL_PURPOSE_TEXT_PAYLOAD_HEADER_SIZE;
+  const size_t text_size =
+      size - SUPLA_GENERAL_PURPOSE_TEXT_PAYLOAD_HEADER_SIZE;
+  if (memchr(payload, '\0', text_size) != nullptr ||
+      !is_valid_utf8(payload, text_size)) {
+    supla_log(LOG_WARNING, "Invalid general purpose text encoding");
+    return false;
+  }
+
+  text->assign(payload, text_size);
   return true;
 }
 

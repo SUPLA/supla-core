@@ -62,6 +62,25 @@ static TSuplaChannelExtendedValue make_general_purpose_text_ev(
   return result;
 }
 
+class NumericVbtValue : public supla_vbt_value {
+ public:
+  NumericVbtValue(_vbt_var_name_e supported_var_name, double value)
+      : supported_var_name(supported_var_name), value(value) {}
+
+  bool get_vbt_value(_vbt_var_name_e var_name, double *value) override {
+    if (!value || var_name != supported_var_name) {
+      return false;
+    }
+
+    *value = this->value;
+    return true;
+  }
+
+ private:
+  _vbt_var_name_e supported_var_name;
+  double value;
+};
+
 TEST_F(OnChangeConditionTest, defaults) {
   supla_vbt_on_change_condition c;
   EXPECT_EQ(c.get_value(), 0);
@@ -216,6 +235,19 @@ TEST_F(OnChangeConditionTest, generalPurposeTextExtendedValueKeepsFullPayload) {
   EXPECT_EQ(text, decoded_text);
 }
 
+TEST_F(OnChangeConditionTest, generalPurposeTextValidUtf8PayloadIsAvailable) {
+  const string text =
+      "\xc3\xa9"
+      "\xe2\x82\xac"
+      "\xf0\x9f\x8c\x8d";
+  TSuplaChannelExtendedValue ev = make_general_purpose_text_ev(text);
+  supla_channel_general_purpose_text_extended_value value(&ev);
+
+  string decoded_text;
+  ASSERT_TRUE(value.get_text(&decoded_text));
+  EXPECT_EQ(text, decoded_text);
+}
+
 TEST_F(OnChangeConditionTest, generalPurposeTextPayloadMetadataIsIndependent) {
   TSuplaChannelExtendedValue ev = make_general_purpose_text_ev("text");
   ev.value[1] = 7;
@@ -268,10 +300,16 @@ TEST_F(OnChangeConditionTest, generalPurposeTextInvalidPayloadIsUnavailable) {
   ev = make_general_purpose_text_ev("text");
   ev.type = EV_TYPE_MULTI_VALUE;
   expect_invalid_payload(ev);
+
+  ev = make_general_purpose_text_ev(string("a\0b", 3));
+  expect_invalid_payload(ev);
+
+  ev = make_general_purpose_text_ev(string("\xc3\x28", 2));
+  expect_invalid_payload(ev);
 }
 
 TEST_F(OnChangeConditionTest,
-       generalPurposeTextInvalidPayloadDoesNotMatchEmptyCondition) {
+       generalPurposeTextFirstValidEmptyValueMatchesAfterInvalidPayload) {
   supla_vbt_on_change_condition condition;
 
   cJSON *json = cJSON_Parse("{\"on_change_to\":{\"eq\":\"\"}}");
@@ -285,7 +323,106 @@ TEST_F(OnChangeConditionTest,
   TSuplaChannelExtendedValue empty_ev = make_general_purpose_text_ev("");
   supla_channel_general_purpose_text_extended_value empty_value(&empty_ev);
 
-  EXPECT_FALSE(condition.is_condition_met(&invalid_value, &empty_value));
+  EXPECT_TRUE(condition.is_condition_met(&invalid_value, &empty_value));
+}
+
+TEST_F(OnChangeConditionTest,
+       generalPurposeTextInvalidNewPayloadCancelsDelayedOnChange) {
+  supla_vbt_on_change_condition condition;
+
+  cJSON *json = cJSON_Parse("{\"on_change\":{\"duration_sec\":1}}");
+  condition.apply_json_config(json);
+  cJSON_Delete(json);
+
+  TSuplaChannelExtendedValue old_ev = make_general_purpose_text_ev("old");
+  supla_channel_general_purpose_text_extended_value old_value(&old_ev);
+  TSuplaChannelExtendedValue new_ev = make_general_purpose_text_ev("new");
+  supla_channel_general_purpose_text_extended_value new_value(&new_ev);
+
+  _supla_int64_t milliseconds_left = 0;
+  ASSERT_TRUE(
+      condition.is_condition_met(&old_value, &new_value, &milliseconds_left));
+  ASSERT_GT(milliseconds_left, 0);
+
+  TSuplaChannelExtendedValue invalid_ev = make_general_purpose_text_ev("bad");
+  invalid_ev.value[0] = 1;
+  supla_channel_general_purpose_text_extended_value invalid_value(&invalid_ev);
+
+  EXPECT_FALSE(condition.is_condition_met(&new_value, &invalid_value,
+                                          &milliseconds_left));
+  EXPECT_EQ(milliseconds_left, 0);
+  EXPECT_FALSE(condition.is_condition_met(&milliseconds_left));
+  EXPECT_EQ(milliseconds_left, 0);
+}
+
+TEST_F(OnChangeConditionTest,
+       unrelatedPropertyDoesNotCancelDelayedTextCondition) {
+  supla_vbt_on_change_condition condition;
+
+  cJSON *json =
+      cJSON_Parse("{\"on_change_to\":{\"eq\":\"match\",\"duration_sec\":1}}");
+  condition.apply_json_config(json);
+  cJSON_Delete(json);
+
+  TSuplaChannelExtendedValue old_ev = make_general_purpose_text_ev("before");
+  supla_channel_general_purpose_text_extended_value old_value(&old_ev);
+  TSuplaChannelExtendedValue match_ev = make_general_purpose_text_ev("match");
+  supla_channel_general_purpose_text_extended_value match_value(&match_ev);
+
+  _supla_int64_t milliseconds_left = 0;
+  ASSERT_TRUE(
+      condition.is_condition_met(&old_value, &match_value, &milliseconds_left));
+  ASSERT_GT(milliseconds_left, 0);
+
+  NumericVbtValue old_battery_value(var_name_battery_level, 80);
+  NumericVbtValue new_battery_value(var_name_battery_level, 79);
+  EXPECT_FALSE(condition.is_condition_met(
+      &old_battery_value, &new_battery_value, &milliseconds_left));
+  EXPECT_FALSE(condition.is_condition_met(&milliseconds_left));
+  EXPECT_GT(milliseconds_left, 0);
+}
+
+TEST_F(OnChangeConditionTest,
+       generalPurposeTextOnChangeRemainsPendingWhenValueDoesNotChange) {
+  supla_vbt_on_change_condition condition;
+
+  cJSON *json = cJSON_Parse("{\"on_change\":{\"duration_sec\":1}}");
+  condition.apply_json_config(json);
+  cJSON_Delete(json);
+
+  TSuplaChannelExtendedValue old_ev = make_general_purpose_text_ev("before");
+  supla_channel_general_purpose_text_extended_value old_value(&old_ev);
+  TSuplaChannelExtendedValue changed_ev = make_general_purpose_text_ev("after");
+  supla_channel_general_purpose_text_extended_value changed_value(&changed_ev);
+
+  _supla_int64_t milliseconds_left = 0;
+  ASSERT_TRUE(condition.is_condition_met(&old_value, &changed_value,
+                                         &milliseconds_left));
+  ASSERT_GT(milliseconds_left, 0);
+
+  TSuplaChannelExtendedValue unchanged_ev =
+      make_general_purpose_text_ev("after");
+  supla_channel_general_purpose_text_extended_value unchanged_value(
+      &unchanged_ev);
+  EXPECT_FALSE(condition.is_condition_met(&changed_value, &unchanged_value,
+                                          &milliseconds_left));
+  EXPECT_GT(milliseconds_left, 0);
+  EXPECT_FALSE(condition.is_condition_met(&milliseconds_left));
+  EXPECT_GT(milliseconds_left, 0);
+}
+
+TEST_F(OnChangeConditionTest,
+       textComparisonDoesNotFallBackToNumericConnectedValue) {
+  supla_vbt_on_change_condition condition;
+
+  cJSON *json = cJSON_Parse(
+      "{\"on_change_to\":{\"eq\":\"not-a-number\",\"name\":\"connected\"}}");
+  condition.apply_json_config(json);
+  cJSON_Delete(json);
+
+  NumericVbtValue old_value(var_name_connected, 1);
+  NumericVbtValue new_value(var_name_connected, 0);
+  EXPECT_FALSE(condition.is_condition_met(&old_value, &new_value));
 }
 
 TEST_F(OnChangeConditionTest, generalPurposeTextOnChangeCondition) {
@@ -2936,7 +3073,8 @@ TEST_F(OnChangeConditionTest, nullValuesReturnFalse) {
   EXPECT_FALSE(c.is_condition_met(nullptr, nullptr));
 }
 
-TEST_F(OnChangeConditionTest, delayedOnChangeIsCanceledWhenValueStopsChanging) {
+TEST_F(OnChangeConditionTest,
+       delayedOnChangeRemainsPendingWhenValueDoesNotChange) {
   supla_vbt_on_change_condition c;
 
   cJSON *json = cJSON_Parse("{\"on_change\":{\"duration_sec\":1}}");
@@ -2955,11 +3093,10 @@ TEST_F(OnChangeConditionTest, delayedOnChangeIsCanceledWhenValueStopsChanging) {
   oldv.set_value(2);
   newv.set_value(2);
   EXPECT_FALSE(c.is_condition_met(&oldv, &newv, &milliseconds_left));
-  EXPECT_EQ(milliseconds_left, 0);
+  EXPECT_GT(milliseconds_left, 0);
 
-  milliseconds_left = -1;
   EXPECT_FALSE(c.is_condition_met(&milliseconds_left));
-  EXPECT_EQ(milliseconds_left, 0);
+  EXPECT_GT(milliseconds_left, 0);
 }
 
 }  // namespace testing
