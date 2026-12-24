@@ -120,11 +120,6 @@ unsigned char PROTO_ICACHE_FLASH sproto_buffer_append(
       return (SUPLA_RESULT_FALSE);
     }
 
-#if !defined(ESP8266) && !defined(ESP32) && !defined(ARDUINO) && \
-    !defined(SUPLA_DEVICE)
-    if (errno == ENOMEM) return (SUPLA_RESULT_FALSE);
-#endif
-
     *buffer = new_buffer;
   }
 
@@ -450,6 +445,7 @@ supla_weekly_schedule_get_program_mode_type(_supla_int_t func) {
     case SUPLA_CHANNELFNC_HVAC_THERMOSTAT:
     case SUPLA_CHANNELFNC_HVAC_THERMOSTAT_HEAT_COOL:
     case SUPLA_CHANNELFNC_HVAC_DOMESTIC_HOT_WATER:
+    case SUPLA_CHANNELFNC_HVAC_THERMOSTAT_DIFFERENTIAL:
       return SUPLA_WEEKLY_SCHEDULE_PROGRAM_MODE_TYPE_HVAC;
     case SUPLA_CHANNELFNC_LIGHTSWITCH:
     case SUPLA_CHANNELFNC_POWERSWITCH:

@@ -32,7 +32,7 @@ void GoogleHomeSyncRequestTest::SetUp(void) {
   AsyncTaskTest::SetUp();
   curlAdapter = new CurlAdapterMock();
 
-  tokenProviderCurlAdapter = new CurlAdapterMock();
+  auto *tokenProviderCurlAdapter = new CurlAdapterMock();
   tokenProvider = new AccessTokenProviderMock(tokenProviderCurlAdapter);
 
   ON_CALL(*tokenProviderCurlAdapter, perform).WillByDefault(Return(true));
@@ -54,11 +54,6 @@ void GoogleHomeSyncRequestTest::TearDown(void) {
   if (tokenProvider) {
     delete tokenProvider;
     tokenProvider = nullptr;
-  }
-
-  if (tokenProviderCurlAdapter) {
-    delete tokenProviderCurlAdapter;
-    tokenProviderCurlAdapter = nullptr;
   }
 
   AsyncTaskTest::TearDown();

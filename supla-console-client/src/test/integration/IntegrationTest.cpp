@@ -325,6 +325,7 @@ void IntegrationTest::initTestDatabase() {
   MySqlShell::initTestDatabase(IntegrationTest::sqlDir, IntegrationTest::dbHost,
                                IntegrationTest::dbUser,
                                IntegrationTest::dbName);
+  runSqlScript("SupLanCloudContract.sql");
 }
 
 void IntegrationTest::cancelIteration(void) { iterationCancelled = true; }

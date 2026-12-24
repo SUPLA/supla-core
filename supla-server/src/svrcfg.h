@@ -28,7 +28,7 @@ extern "C" {
 #define CFG_OAUTH_URL_MAXSIZE 96
 #define CFG_OAUTH_TOKEN_SIZE 86
 
-#define SERVER_VERSION "26.11.01"
+#define SERVER_VERSION "26.12"
 
 #define CFG_UID 0
 #define CFG_GID 1
@@ -104,6 +104,7 @@ extern "C" {
 #define CFG_MQTT_KEEP_ALIVE_SEC 59
 #define CFG_AUTODISCOVER_STATISTICS_EXPORT_INTERVAL_SEC 60
 #define CFG_HTTP_MAX_RESPONSE_BODY_SIZE 61
+#define CFG_SERVER_STREAM_MAX_CHANNELS 62
 
 extern char* svrcfg_oauth_url_base64;
 extern int svrcfg_oauth_url_base64_len;
